@@ -9,11 +9,7 @@ module Haskbike.Server.API.Visualization
      , visualizationHandler
      ) where
 
-import           Colog
-
 import           Control.Lens
-import           Control.Monad.Catch                             ( MonadCatch, MonadThrow )
-import           Control.Monad.Except                            ( MonadError )
 
 import           Data.Default.Class                              ( def )
 import           Data.Maybe                                      ( fromMaybe, listToMaybe )
@@ -21,12 +17,18 @@ import qualified Data.Text                                       as T
 import           Data.Time
 import           Data.Time.Extras
 
+import           Effectful
+import           Effectful.Error.Static                          ( Error, throwError )
+import           Effectful.Reader.Static                         ( Reader, ask, asks )
+
 import           Haskbike.Database.EndpointQueried
 import           Haskbike.Database.Expressions                   ( infoByIdQ )
 import           Haskbike.Database.Operations
 import           Haskbike.Database.Tables.StationInformation
 import qualified Haskbike.Database.Tables.StationOccupancy       as DB
 import           Haskbike.Database.Tables.StationStatus
+import           Haskbike.Effects.Database                       ( Database )
+import           Haskbike.Effects.Log                            ( Log, logInfo )
 import           Haskbike.Server.Page.List.StationList
 import           Haskbike.Server.Page.PerformanceCSV
 import           Haskbike.Server.Page.QueryHistory               ( QueryHistoryComponent (QueryHistoryComponent),
@@ -38,25 +40,23 @@ import           Haskbike.Server.Page.SystemStatusVisualization
 import           Haskbike.Server.Routes.Data
 import           Haskbike.Server.Routes.Static
 import           Haskbike.Server.Routes.Visualization
-import           Haskbike.ServerEnv
+import           Haskbike.ServerConfig                           ( ServerConfig (..) )
 import           Haskbike.TimeInterval
 
-import           Servant
+import           Servant                                         hiding ( (:>), throwError )
 import           Servant.Server.Generic
-
-import           UnliftIO                                        ( MonadIO, MonadUnliftIO, liftIO )
 
 
 -- * Handlers.
 
-visualizationHandler :: ( HasEnv env m, MonadIO m, MonadCatch m, MonadUnliftIO m, MonadError ServerError m, HasServerEnv env m )
-                     => VisualizationAPI (AsServerT m)
+visualizationHandler :: (Database :> es, Log :> es, Reader ServerConfig :> es, Reader TimeZone :> es, Error ServerError :> es, IOE :> es)
+                     => VisualizationAPI (AsServerT (Eff es))
 visualizationHandler = VisualizationAPI
   { visualization = visualizationRoutesHandler
   }
 
-visualizationRoutesHandler :: ( HasEnv env m, MonadIO m, MonadCatch m, MonadUnliftIO m, MonadError ServerError m, HasServerEnv env m )
-                           => VisualizationRoutesAPI (AsServerT m)
+visualizationRoutesHandler :: (Database :> es, Log :> es, Reader ServerConfig :> es, Reader TimeZone :> es, Error ServerError :> es, IOE :> es)
+                           => VisualizationRoutesAPI (AsServerT (Eff es))
 visualizationRoutesHandler = VisualizationRoutesAPI
   { pageForStation       = stationStatusVisualizationPage
   , systemStatus         = systemStatusVisualizationPage
@@ -68,11 +68,11 @@ visualizationRoutesHandler = VisualizationRoutesAPI
   }
 
 -- | Create the station status visualization page record.
-stationStatusVisualizationPage :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m, MonadError ServerError m, HasServerEnv env m)
+stationStatusVisualizationPage :: (Database :> es, Log :> es, Reader ServerConfig :> es, Reader TimeZone :> es, Error ServerError :> es, IOE :> es)
                                => Maybe Int -> Maybe LocalTime -> Maybe LocalTime
-                               -> m (PureSideMenu StationStatusVisualizationPage)
+                               -> Eff es (PureSideMenu StationStatusVisualizationPage)
 stationStatusVisualizationPage (Just stationId) startTime endTime = do
-  tz <- getTz
+  tz <- ask @TimeZone
   currentUtc <- liftIO getCurrentTime
 
   info <- infoByIdQ stationId
@@ -80,7 +80,7 @@ stationStatusVisualizationPage (Just stationId) startTime endTime = do
   case info of
     [info'] -> do
       logInfo $ "Matched station information: " <> _infoName info'
-      assetsLocation <- getServerAssetsLocation
+      assetsLocation <- asks serverAssets
       sideMenu $
         StationStatusVisualizationPage { _statusVisPageStationInfo    = info'
                                        , _statusVisPageStationId      = stationId
@@ -96,11 +96,11 @@ stationStatusVisualizationPage Nothing _ _ =
 
 
 -- | Create the system status visualization page record.
-systemStatusVisualizationPage :: (HasEnv env m, MonadIO m, MonadCatch m, HasServerEnv env m)
+systemStatusVisualizationPage :: (Database :> es, Reader ServerConfig :> es, Reader TimeZone :> es, IOE :> es)
                               => Maybe LocalTime -> Maybe LocalTime
-                              -> m (PureSideMenu SystemStatusVisualizationPage)
+                              -> Eff es (PureSideMenu SystemStatusVisualizationPage)
 systemStatusVisualizationPage startTime endTime = do
-  tz <- getTz
+  tz <- ask @TimeZone
   currentUtc <- liftIO getCurrentTime
 
   let latest    = maybe currentUtc (localTimeToUTC tz) endTime
@@ -128,7 +128,7 @@ systemStatusVisualizationPage startTime endTime = do
         , sysStatVisInfNumMetro      = bikeTypes ^. _8 & fromIntegral
         }
 
-  assetsLocation <- getServerAssetsLocation
+  assetsLocation <- asks serverAssets
   sideMenu $
     SystemStatusVisualizationPage { _systemStatusVisPageTimeRange      = TimePair startTime endTime tz currentUtc
                                   , _systemStatusVisPageTimeZone       = tz
@@ -140,9 +140,9 @@ systemStatusVisualizationPage startTime endTime = do
                                   }
 
 -- | Display a list of stations.
-stationListPageHandler :: (HasEnv env m, MonadIO m, MonadCatch m, HasServerEnv env m)
+stationListPageHandler :: (Log :> es, Reader ServerConfig :> es)
                        => Maybe LocalTime
-                       -> m (PureSideMenu (StationList [(StationInformation, StationStatus)]))
+                       -> Eff es (PureSideMenu (StationList [(StationInformation, StationStatus)]))
 stationListPageHandler _end = do
   logInfo "Rendering station list"
 
@@ -155,9 +155,9 @@ stationListPageHandler _end = do
     }
 
 -- | Display a list of stations with their empty/full status.
-stationEmptyFullListPage :: (HasEnv env m, MonadIO m, MonadCatch m, MonadUnliftIO m, HasServerEnv env m)
+stationEmptyFullListPage :: (Log :> es, Reader ServerConfig :> es)
                          => Maybe LocalTime -> Maybe LocalTime
-                         -> m (PureSideMenu (StationList [(StationInformation, StationStatus, DB.EmptyFull)]))
+                         -> Eff es (PureSideMenu (StationList [(StationInformation, StationStatus, DB.EmptyFull)]))
 stationEmptyFullListPage start end = do
   logInfo $ "Rendering station empty/full list for time [" <> tshow start <> " - " <> tshow end <> "]"
 
@@ -172,14 +172,14 @@ stationEmptyFullListPage start end = do
     tshow = T.pack . show
 
 -- | Create the system status visualization page record.
-systemInfoVisualizationPage :: (HasEnv env m, MonadIO m, MonadCatch m, MonadUnliftIO m, HasServerEnv env m)
+systemInfoVisualizationPage :: (Reader ServerConfig :> es, Reader TimeZone :> es, IOE :> es)
                             => Maybe LocalTime -> Maybe LocalTime
-                            -> m (PureSideMenu SystemInfoVisualizationPage)
+                            -> Eff es (PureSideMenu SystemInfoVisualizationPage)
 systemInfoVisualizationPage startTime endTime = do
-  tz <- getTz
+  tz <- ask @TimeZone
   currentUtc <- liftIO getCurrentTime
 
-  assetsLocation <- getServerAssetsLocation
+  assetsLocation <- asks serverAssets
   sideMenu $
     SystemInfoVisualizationPage
     { _sysInfoVisPageTimeRange      = TimePair startTime endTime tz currentUtc
@@ -191,11 +191,11 @@ systemInfoVisualizationPage startTime endTime = do
     , _sysInfoVisPageExternalAssets = assetsLocation
     }
 
-performanceCsvPageHandler :: (HasEnv env m, MonadIO m, MonadCatch m, MonadUnliftIO m, HasServerEnv env m)
+performanceCsvPageHandler :: (Log :> es, Reader ServerConfig :> es, Reader TimeZone :> es, IOE :> es)
                           => Maybe LocalTime -> Maybe LocalTime
-                          -> m (PureSideMenu PerformanceCSV)
+                          -> Eff es (PureSideMenu PerformanceCSV)
 performanceCsvPageHandler startTime endTime = do
-  tz <- getTz
+  tz <- ask @TimeZone
   currentUtc <- liftIO getCurrentTime
 
   logInfo "Rendering performance CSV page"
@@ -209,14 +209,14 @@ performanceCsvPageHandler startTime endTime = do
     , performanceCsvPageStaticLink = fieldLink staticApi
     }
 
-queryHistoryPageHandler :: (HasEnv env m, MonadIO m, MonadCatch m, MonadUnliftIO m, HasServerEnv env m)
+queryHistoryPageHandler :: (Log :> es, Reader ServerConfig :> es, Reader TimeZone :> es)
                         => Maybe EndpointQueried
                         -> Maybe LocalTime -> Maybe LocalTime
-                        -> m (PureSideMenu QueryHistoryPage)
+                        -> Eff es (PureSideMenu QueryHistoryPage)
 queryHistoryPageHandler ep startTime endTime = do
   logInfo "Rendering query history page"
 
-  tz <- getTz
+  tz <- ask @TimeZone
   let startTime' = localTimeToUTC tz <$> startTime
   let endTime'   = localTimeToUTC tz <$> endTime
 
