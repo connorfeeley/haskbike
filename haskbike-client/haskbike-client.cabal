@@ -99,7 +99,6 @@ library
                     , haskbike-core
 
                     , attoparsec
-                    , co-log
                     , containers
                     , effectful
                     , exceptions
@@ -108,7 +107,6 @@ library
                     , text
                     , time
                     , unliftio
-                    , mtl
 
                     , aeson
                     , http-client

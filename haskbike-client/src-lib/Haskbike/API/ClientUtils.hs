@@ -5,15 +5,17 @@ module Haskbike.API.ClientUtils
      , unsafeQuery
      ) where
 
+import           Effectful
+
 import           Haskbike.API.ClientLifted
 import           Haskbike.API.ResponseWrapper ( ResponseWrapper, _respData )
-import           Haskbike.AppEnv
+import           Haskbike.Effects.GbfsClient  ( GbfsClient )
 
 import           Servant.Client               ( ClientM )
 
 
 -- | Fetch from bikeshare API unsafely. Throws an error if the request fails to be decoded.
-unsafeQuery :: ClientM (ResponseWrapper b) -> AppM b
+unsafeQuery :: GbfsClient :> es => ClientM (ResponseWrapper b) -> Eff es b
 unsafeQuery endpoint = do
   statusResponse <- runQueryM endpoint
 
