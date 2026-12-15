@@ -45,8 +45,8 @@ import           Servant.Client                              ( ClientError, Clie
 import           System.Directory.Internal.Prelude           ( exitFailure )
 
 import           UnliftIO                                    ( Exception, TBQueue, TVar, atomically, isFullTBQueue,
-                                                              lengthTBQueue, readTBQueue, readTVarIO, writeTBQueue,
-                                                              writeTVar )
+                                                               lengthTBQueue, readTBQueue, readTVarIO, writeTBQueue,
+                                                               writeTVar )
 import           UnliftIO.Concurrent
 
 

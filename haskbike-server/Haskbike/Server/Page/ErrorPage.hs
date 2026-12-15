@@ -4,11 +4,11 @@ module Haskbike.Server.Page.ErrorPage
      ( ErrorPage (..)
      ) where
 
-import           Control.Exception   ( Exception )
+import           Control.Exception ( Exception )
 
-import qualified Data.Text           as T
-import           Data.UUID           ( toText )
-import           Data.UUID.V5        ( generateNamed, namespaceOID )
+import qualified Data.Text         as T
+import           Data.UUID         ( toText )
+import           Data.UUID.V5      ( generateNamed, namespaceOID )
 
 import           Lucid
 

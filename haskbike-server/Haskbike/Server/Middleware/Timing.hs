@@ -23,9 +23,8 @@ import qualified Data.Vault.Lazy         as V
 import           GHC.Clock               ( getMonotonicTime )
 
 import qualified Network.HTTP.Types      as H
-import           Network.Wai             ( Middleware, Request, Response, mapResponseHeaders, queryString,
-                                           rawPathInfo, requestHeaders, requestMethod, responseHeaders,
-                                           responseStatus, vault )
+import           Network.Wai             ( Middleware, Request, Response, mapResponseHeaders, queryString, rawPathInfo,
+                                           requestHeaders, requestMethod, responseHeaders, responseStatus, vault )
 
 import           System.IO               ( hFlush, stderr )
 

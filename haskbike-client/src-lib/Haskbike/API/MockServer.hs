@@ -19,6 +19,8 @@ import           Data.Proxy                           ( Proxy (..) )
 import qualified Data.Text                            as T
 import           Data.Time
 
+import           Effectful
+
 import           Haskbike.API.APIVersion
 import           Haskbike.API.BikeShareAPI
 import           Haskbike.API.Classes                 ( HasDataField )
@@ -32,20 +34,19 @@ import           Haskbike.API.SystemRegion
 import           Haskbike.API.VehicleType
 import           Haskbike.API.VehicleTypeFull
 
-import Effectful
 import           Network.HTTP.Client                  ( Manager )
 import           Network.Wai.Handler.Warp             as Warp
 import           Network.Wai.Middleware.Gzip          ( GzipFiles (..), GzipSettings (..), defaultGzipSettings, gzip )
 import           Network.Wai.Middleware.RequestLogger ( logStdout, logStdoutDev )
 
 import qualified Servant                              as S
-import           Servant    hiding ((:>))
+import           Servant                              hiding ( (:>) )
 import           Servant.Client                       ( BaseUrl (BaseUrl), ClientError, ClientM, Scheme (Http),
                                                         mkClientEnv, runClientM )
 import qualified Servant.Server.Generic               as S
 import           Servant.Server.Generic
 
-import           UnliftIO (SomeException, catch)
+import           UnliftIO                             ( SomeException, catch )
 
 
 -- * Mock server implementation.

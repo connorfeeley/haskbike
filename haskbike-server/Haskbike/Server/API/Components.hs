@@ -43,7 +43,7 @@ import           Haskbike.Server.Routes.Components
 import           Haskbike.Server.StatusDataParams
 import           Haskbike.ServerConfig                                   ( ServerConfig (..) )
 
-import           Servant                                                 hiding ( (:>), throwError )
+import           Servant                                                 hiding ( throwError, (:>) )
 import           Servant.Server.Generic                                  ( AsServerT )
 
 componentsHandler :: (Database :> es, Log :> es, Reader ServerConfig :> es, Reader TimeZone :> es, Error ServerError :> es, Concurrent :> es, IOE :> es)

@@ -10,11 +10,11 @@ module Text.Pretty.Simple.Extras
      ) where
 
 
-import qualified Data.Text.Lazy     as TextL
+import           Control.Monad.IO.Class ( MonadIO )
+
+import qualified Data.Text.Lazy         as TextL
 
 import           Text.Pretty.Simple
-
-import           Control.Monad.IO.Class ( MonadIO )
 
 
 -- | pPrint with compact output.
