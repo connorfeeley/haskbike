@@ -4,17 +4,15 @@ module Haskbike.Database.Operations.SystemInformation
      ( queryLatestSystemInfo
      ) where
 
-import           Control.Monad.Catch                        ( MonadCatch )
-
 import           Data.Time
 
-import           Database.Beam
+import           Database.Beam                              hiding ( Database )
 
-import           Haskbike.AppEnv
+import           Effectful
+
 import           Haskbike.Database.Expressions
 import           Haskbike.Database.Tables.SystemInformation
-
-import           UnliftIO
+import           Haskbike.Effects.Database                  ( Database, withPostgres )
 
 
 -- | When both bounds are supplied, runs the time-bounded variant
@@ -23,8 +21,8 @@ import           UnliftIO
 -- a cross-history dedup. When either bound is 'Nothing', falls back to
 -- the original all-time query (used by the visualization page, which
 -- doesn't pass bounds in its data URL).
-queryLatestSystemInfo :: (HasEnv env m, MonadIO m, MonadCatch m, MonadUnliftIO m)
-                      => Maybe UTCTime -> Maybe UTCTime -> m [SystemInformationCount]
+queryLatestSystemInfo :: Database :> es
+                      => Maybe UTCTime -> Maybe UTCTime -> Eff es [SystemInformationCount]
 queryLatestSystemInfo (Just startT) (Just endT) =
   withPostgres . runSelectReturningList . selectWith $
     queryLatestSystemInfoBetweenE startT endT
