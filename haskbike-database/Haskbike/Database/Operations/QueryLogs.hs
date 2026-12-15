@@ -17,28 +17,29 @@ module Haskbike.Database.Operations.QueryLogs
      ) where
 
 import           Control.Lens                             hiding ( reuse, (<.) )
-import           Control.Monad.Catch                      ( MonadCatch, MonadThrow )
 
 import           Data.Aeson
 import           Data.Int                                 ( Int32 )
 import           Data.Time                                ( UTCTime )
 
-import           Database.Beam
+import           Database.Beam                            hiding ( Database )
 import           Database.Beam.Backend.SQL.BeamExtensions
 import           Database.Beam.Postgres
 
-import           Haskbike.AppEnv
+import           Effectful
+
 import           Haskbike.Database.BeamConvertable
 import           Haskbike.Database.BikeShare
 import           Haskbike.Database.DaysAgo
 import           Haskbike.Database.EndpointQueried
 import           Haskbike.Database.Tables.QueryLogs
+import           Haskbike.Effects.Database                ( Database, withPostgres )
 
 import           Prelude                                  hiding ( log )
 
 
-insertQueryLog :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m)
-               => QueryResult -> m [QueryLog]
+insertQueryLog :: Database :> es
+               => QueryResult -> Eff es [QueryLog]
 insertQueryLog query =
   withPostgres $ runInsertReturningList $
   insert (bikeshareDb ^. bikeshareQueryLog)
@@ -62,7 +63,7 @@ queryErrorsE = do
     filter_' (\q -> _queryLogSuccess q ==?. val_ False) $
     all_ (_bikeshareQueryLog bikeshareDb)
 
-latestQueryErrorsQ :: DaysAgo -> AppM [QueryLog]
+latestQueryErrorsQ :: Database :> es => DaysAgo -> Eff es [QueryLog]
 latestQueryErrorsQ days = do
   withPostgres $ runSelectReturningList $ select $ latestQueryErrorsE (val_ days)
 
@@ -106,13 +107,13 @@ replayableQueryLogsE endpoint since until_ queryId =
 -- | Query logs pending replay, oldest first. See 'replayableQueryLogsE' for the selection
 -- invariant and ordering rules. @since@/@until@ are both inclusive bounds on @time@; @limit@ caps
 -- the number of rows returned when supplied.
-queryReplayableQueryLogs :: (HasEnv env m, MonadIO m, MonadCatch m)
+queryReplayableQueryLogs :: Database :> es
                          => Maybe EndpointQueried -- ^ Restrict to a single endpoint.
                          -> Maybe UTCTime         -- ^ Restrict to queries logged at or after this time (inclusive).
                          -> Maybe UTCTime         -- ^ Restrict to queries logged at or before this time (inclusive).
                          -> Maybe Int32           -- ^ Restrict to a single query log ID.
                          -> Maybe Integer         -- ^ Limit the number of rows returned.
-                         -> m [QueryLog]
+                         -> Eff es [QueryLog]
 queryReplayableQueryLogs endpoint since until_ queryId limit =
   case limit of
     Just limit' -> withPostgres $ runSelectReturningList $ select $
