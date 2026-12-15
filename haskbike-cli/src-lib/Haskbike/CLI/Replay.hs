@@ -12,11 +12,8 @@ module Haskbike.CLI.Replay
      , replayQueryLog
      ) where
 
-import           Colog                                  ( logError, logException, logInfo, logWarning )
-
 import           Control.Lens                           ( (^.) )
 import           Control.Monad                          ( foldM, when )
-import           Control.Monad.Catch                    ( MonadCatch, MonadThrow )
 
 import           Data.Aeson                             ( FromJSON, Result (..), Value (..), fromJSON )
 import qualified Data.ByteString.Char8                  as BS
@@ -27,11 +24,12 @@ import           Data.Time                              ( getCurrentTime )
 
 import           Database.Beam.Postgres                 ( Pg, SqlError (sqlErrorMsg) )
 
+import           Effectful
+
 import           Haskbike.API.ResponseWrapper
 import qualified Haskbike.API.StationInformation        as AT
 import qualified Haskbike.API.StationStatus             as AT
 import qualified Haskbike.API.SystemInformation         as AT
-import           Haskbike.AppEnv                        hiding ( Error )
 import           Haskbike.CLI.Options                   ( ReplayOptions (..) )
 import           Haskbike.CLI.QueryFormat               ( boldCode, cliOut, colouredText, resetIntens, withHeader )
 import           Haskbike.Database.EndpointQueried
@@ -40,13 +38,15 @@ import           Haskbike.Database.Operations           ( insertStationInformati
 import           Haskbike.Database.Operations.QueryLogs ( decodeJsonError, markQueryLogReplayedPg,
                                                           queryReplayableQueryLogs )
 import           Haskbike.Database.Tables.QueryLogs     ( QueryLog, queryLogEndpoint, queryLogErrJson, queryLogId )
+import           Haskbike.Effects.Database              ( Database, withPostgresTransaction )
+import           Haskbike.Effects.Log                   ( Log, logError, logException, logInfo, logWarning )
 
 import           Prelude                                hiding ( log )
 
 import           System.Console.ANSI                    ( Color (White), ColorIntensity (Vivid) )
 import           System.Exit                            ( exitFailure )
 
-import           UnliftIO                               ( MonadIO, MonadUnliftIO, liftIO, try )
+import           UnliftIO                               ( try )
 
 
 -- | Tally of what happened while replaying a batch of failed query logs.
@@ -110,8 +110,8 @@ one transaction, so an insert failure after a successful decode leaves @replayed
 run only decodes and counts; it makes no database change. A 'SqlError' from the transaction is
 caught and counted rather than propagated, so one bad row doesn't abort the whole batch.
 -}
-replayQueryLog :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m)
-               => Bool -> QueryLog -> m ReplaySummary
+replayQueryLog :: (Database :> es, Log :> es, IOE :> es)
+               => Bool -> QueryLog -> Eff es ReplaySummary
 replayQueryLog isDryRun queryLog =
   case replayPayloadPg endpoint payloadValue of
     Left (Undecodable decodeErrorMessage) -> do
@@ -165,8 +165,8 @@ consideredFailed =
 --
 -- A @--limit@ below 1 exits non-zero so scripts don't mistake a rejected argument for a clean run.
 -- That check really belongs in the option parser; move it there when convenient.
-dispatchReplay :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m)
-               => ReplayOptions -> m ()
+dispatchReplay :: (Database :> es, Log :> es, IOE :> es)
+               => ReplayOptions -> Eff es ()
 dispatchReplay options
   | Just limitValue <- optReplayLimit options, limitValue < 1 = do
       logError $ "Replay: --limit must be at least 1, got " <> T.pack (show limitValue)

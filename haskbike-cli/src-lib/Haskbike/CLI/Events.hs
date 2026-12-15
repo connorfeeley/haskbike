@@ -8,10 +8,7 @@ module Haskbike.CLI.Events
      ) where
 
 
-import           Colog
-
 import           Control.Lens                                hiding ( para )
-import           Control.Monad.Catch                         ( MonadCatch, MonadThrow )
 
 import qualified Data.Char                                   as Char
 import           Data.Int                                    ( Int32 )
@@ -24,9 +21,10 @@ import qualified Data.Text.Lazy                              as TL
 import           Data.Time
 import           Data.Time.Extras
 
-import           Database.Beam
+import           Database.Beam                               hiding ( Database )
 
-import           Haskbike.AppEnv
+import           Effectful
+
 import           Haskbike.CLI.Options
 import           Haskbike.CLI.QueryFormat
 import           Haskbike.Database.EventCounts
@@ -35,6 +33,8 @@ import           Haskbike.Database.Operations
 import           Haskbike.Database.StatusVariationQuery
 import           Haskbike.Database.Tables.StationInformation
 import           Haskbike.Database.Tables.StationStatus
+import           Haskbike.Effects.Database                   ( Database, withPostgres )
+import           Haskbike.Effects.Log                        ( Log, logDebug, logInfo )
 
 import           Prelude                                     hiding ( log )
 
@@ -45,11 +45,11 @@ import qualified Text.PrettyPrint.Boxes                      as Box
 
 import           TextShow                                    ( showt )
 
-import           UnliftIO
+import           UnliftIO                                    ( pooledMapConcurrently )
 
 -- | Dispatch CLI arguments for debugging.
-dispatchEvents :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m)
-               => EventSubcommand -> m ()
+dispatchEvents :: (Database :> es, Log :> es, IOE :> es)
+               => EventSubcommand -> Eff es ()
 dispatchEvents (EventRange options)  = do
   -- For defaults
   today <- liftIO $ utctDay <$> getCurrentTime
@@ -160,8 +160,8 @@ data BikeCountsRow = BikeCountsRow
   , bikeCountsMetro    :: Int32
   }
 
-bikeCountsAtMoment :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m)
-                   => Day -> TimeOfDay -> m BikeCountsRow
+bikeCountsAtMoment :: (Database :> es, Log :> es)
+                   => Day -> TimeOfDay -> Eff es BikeCountsRow
 bikeCountsAtMoment day timeOfDay = do
   logInfo $ "Getting number of bikes by type in the system on " <> (T.pack . show) day <> " at " <> (T.pack . show) timeOfDay
   statusForMoment <- withPostgres $ runSelectReturningList $ select $
@@ -236,8 +236,8 @@ formatBikeCounts allCounts = Box.printBox table
 
 
 -- | Get (undockings, dockings) for a day.
-eventsForRange :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m)
-               => Maybe Int -> Day -> TimeOfDay -> Day -> TimeOfDay -> m [DockingEventsCount]
+eventsForRange :: Database :> es
+               => Maybe Int -> Day -> TimeOfDay -> Day -> TimeOfDay -> Eff es [DockingEventsCount]
 eventsForRange stationId earliestDay earliestTime latestDay latestTime = do
   -- Calculate number of dockings and undockings
   queryDockingEventsCount queryCondition

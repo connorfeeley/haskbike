@@ -4,26 +4,30 @@ module Haskbike.CLI.Query
      , requestStationDataConcurrently
      ) where
 
-import           Colog
-
 import           Control.Lens
 import           Control.Monad                   ( when )
-import           Control.Monad.Catch
+import           Control.Monad.Catch             ( throwM )
 
 import qualified Data.List                       as List
 import           Data.Maybe                      ( fromMaybe )
 import qualified Data.Text                       as T
 import           Data.Text.Lazy                  ( Text, pack, toStrict, unlines, unpack )
+import           Data.Time                       ( TimeZone )
+
+import           Effectful
+import           Effectful.Reader.Static         ( Reader, ask )
 
 import           Haskbike.API.Client
 import           Haskbike.API.ClientLifted
 import           Haskbike.API.ResponseWrapper
 import           Haskbike.API.StationInformation
 import           Haskbike.API.StationStatus
-import           Haskbike.AppEnv
 import           Haskbike.CLI.Options
 import           Haskbike.CLI.QueryFormat
 import           Haskbike.Database.Operations
+import           Haskbike.Effects.Database       ( Database )
+import           Haskbike.Effects.GbfsClient     ( GbfsClient )
+import           Haskbike.Effects.Log            ( Log, logDebug, logException, logInfo )
 
 import           Prelude                         hiding ( log, unlines )
 
@@ -31,13 +35,13 @@ import           Servant.Client
 
 import           Text.Pretty.Simple.Extras
 
-import           UnliftIO                        ( MonadIO, MonadUnliftIO, concurrently, liftIO )
+import           UnliftIO                        ( concurrently )
 
 
 -- | Dispatch CLI arguments to the query interface.
-dispatchQuery :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m)
+dispatchQuery :: (Database :> es, GbfsClient :> es, Log :> es, Reader TimeZone :> es, IOE :> es)
               => QueryOptions
-              -> m ()
+              -> Eff es ()
 dispatchQuery options = do
   -- Update database with latest station data.
   when (optRefresh options) refreshStationData
@@ -49,8 +53,8 @@ dispatchQuery options = do
 
 
 -- | Refresh the database with the latest information and status from the API.
-refreshStationData :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m)
-                   => m ()
+refreshStationData :: (Database :> es, GbfsClient :> es, Log :> es, IOE :> es)
+                   => Eff es ()
 refreshStationData = do
   logDebug "Concurrently fetching station information and status from API."
   (reqInfo, reqStatus) <- requestStationDataConcurrently
@@ -65,17 +69,17 @@ refreshStationData = do
 
 
 -- | Concurrently request station information and status.
-requestStationDataConcurrently :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m)
-                               => m (Either ClientError (ResponseWrapper [StationInformation]), Either ClientError (ResponseWrapper [StationStatus]))
+requestStationDataConcurrently :: (GbfsClient :> es, IOE :> es)
+                               => Eff es (Either ClientError (ResponseWrapper [StationInformation]), Either ClientError (ResponseWrapper [StationStatus]))
 requestStationDataConcurrently = concurrently
-  (runQueryM stationInformation :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m) => m (Either ClientError (ResponseWrapper [StationInformation])))
-  (runQueryM stationStatus      :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m) => m (Either ClientError (ResponseWrapper [StationStatus])))
+  (runQueryM stationInformation)
+  (runQueryM stationStatus)
 
 
 -- | Query the database for the station with the given ID.
-queryByStationId :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m)
+queryByStationId :: (Database :> es, Log :> es, Reader TimeZone :> es, IOE :> es)
                  => Int
-                 -> m ()
+                 -> Eff es ()
 queryByStationId stationId = do
   logInfo $ toStrict $ "Querying station ID '" <> (pack . show) stationId <> "'"
 
@@ -92,9 +96,9 @@ queryByStationId stationId = do
 
 
 -- | Query the database for stations with names matching the given pattern.
-queryByStationName :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m)
+queryByStationName :: (Database :> es, Log :> es, Reader TimeZone :> es, IOE :> es)
                    => MatchMethod String
-                   -> m ()
+                   -> Eff es ()
 queryByStationName stationMatch = do
   logInfo $ toStrict $ "Querying station names like '" <> pack stationName <> "'"
 
@@ -115,19 +119,19 @@ queryByStationName stationMatch = do
     nameTransformer prepend name append = List.intercalate "" [prepend, name, append]
 
 -- | Query the database for the status of the given station tuple.
-queryStatus :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m)
+queryStatus :: (Database :> es, Reader TimeZone :> es)
             => String        -- ^ Header
             -> (Int, String) -- ^ (station_id, station_name)
-            -> m [Text]
+            -> Eff es [Text]
 queryStatus header stationTuple = do
   -- Query the latest status for the given station tuple.
   resultsText <- queryAndFmtStationStatus header stationTuple
   pure $ withHeader (pack header) resultsText
 
-queryAndFmtStationStatus :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m)
-                         => String -> (Int, String) -> m [Text]
+queryAndFmtStationStatus :: (Database :> es, Reader TimeZone :> es)
+                         => String -> (Int, String) -> Eff es [Text]
 queryAndFmtStationStatus header (id', name') = do
-  currentTimeZone <- getTz  -- Fetch the TimeZone from the environment
+  currentTimeZone <- ask  -- Fetch the TimeZone from the environment
 
   latest <- queryStationStatusLatest id'
 
