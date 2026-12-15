@@ -130,7 +130,6 @@ library
     -- Modules exported by the library.
     exposed-modules: Haskbike.CLI.Database
                    , Haskbike.CLI.Debug
-                   -- , API.DebugClient
                    , Haskbike.CLI.Events
                    , Haskbike.CLI.Options
                    , Haskbike.CLI.Options.Database
@@ -142,7 +141,6 @@ library
                    , Haskbike.CLI.Options.Replay
                    , Haskbike.CLI.Options.Command
                    , Haskbike.CLI.Poll
-                   -- , CLI.Poll.PollClientEnv
                    , Haskbike.CLI.Poll.Utils
                    , Haskbike.CLI.Query
                    , Haskbike.CLI.QueryFormat

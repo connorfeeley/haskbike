@@ -4,7 +4,7 @@ module Haskbike.Server.Page.ErrorPage
      ( ErrorPage (..)
      ) where
 
-import           Control.Monad.Catch ( Exception )
+import           Control.Exception   ( Exception )
 
 import qualified Data.Text           as T
 import           Data.UUID           ( toText )

@@ -78,7 +78,6 @@ library
                     , Haskbike.API.ClientLifted
                     , Haskbike.API.ClientUtils
                     , Haskbike.API.MockServer
-                    -- , API.Pollable
                     , Haskbike.API.ResponseWrapper
                     , Haskbike.API.APIVersion
                     , Haskbike.API.StationInformation
