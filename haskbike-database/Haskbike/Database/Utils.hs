@@ -13,19 +13,17 @@ module Haskbike.Database.Utils
      ) where
 
 import           Control.Monad                ( void )
-import           Control.Monad.Catch          ( MonadCatch, MonadThrow )
 
-import           Data.Pool                    ( withResource )
 import           Data.String                  ( IsString, fromString )
 import qualified Data.Text                    as T
 
 import           Database.Beam.Migrate
 import           Database.PostgreSQL.Simple
 
-import           Haskbike.AppEnv
-import           Haskbike.Database.Connection
+import           Effectful
 
-import           UnliftIO
+import           Haskbike.Database.Connection
+import           Haskbike.Effects.Database    ( Database, withDbConnection )
 
 
 -- | Construct query to drop a table using cascade.
@@ -33,23 +31,20 @@ dropCascade :: String -> Query
 dropCascade tableName = fromString $ "DROP TABLE IF EXISTS " ++ tableName ++" CASCADE"
 
 -- | Drop all tables in the named database.
-dropTables :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m)
-           => m ()
-dropTables = do
-  pool <- withConnPool
-  void . liftIO . withResource pool $ \conn -> do
+dropTables :: Database :> es => Eff es ()
+dropTables = withDbConnection $ \conn -> void $ do
   -- Drop all tables.
-    execute_ conn $ dropCascade "station_occupancy"
-    execute_ conn $ dropCascade "station_lookup"
-    execute_ conn $ dropCascade "queries"
-    execute_ conn $ dropCascade "station_status"
-    execute_ conn $ dropCascade "station_status_changes"
-    execute_ conn $ dropCascade "station_information"
-    execute_ conn $ dropCascade "system_information_count"
-    execute_ conn $ dropCascade "system_information"
-    execute_ conn "DROP TYPE IF EXISTS endpoint_queried CASCADE"
-    execute_ conn $ dropCascade "beam_migration"
-    execute_ conn $ dropCascade "beam_version"
+  execute_ conn $ dropCascade "station_occupancy"
+  execute_ conn $ dropCascade "station_lookup"
+  execute_ conn $ dropCascade "queries"
+  execute_ conn $ dropCascade "station_status"
+  execute_ conn $ dropCascade "station_status_changes"
+  execute_ conn $ dropCascade "station_information"
+  execute_ conn $ dropCascade "system_information_count"
+  execute_ conn $ dropCascade "system_information"
+  execute_ conn "DROP TYPE IF EXISTS endpoint_queried CASCADE"
+  execute_ conn $ dropCascade "beam_migration"
+  execute_ conn $ dropCascade "beam_version"
 
 referencesTable :: BeamMigrateSqlBackend be => T.Text -> [T.Text] -> Constraint be
 referencesTable foreignTbl fields =
