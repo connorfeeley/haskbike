@@ -122,6 +122,7 @@ library
                     , Haskbike.Database.Tables.StationOccupancy
 
                     , Haskbike.Database.Test.Utils
+                    , Haskbike.Effects.Database
                     , Paths_haskbike_database
 
     -- Modules included in this library but not exported.
@@ -161,6 +162,7 @@ library
                     , bytestring
                     , co-log
                     , containers
+                    , effectful
                     , exceptions
                     , attoparsec
                     , resource-pool >= 0.4.0.0
