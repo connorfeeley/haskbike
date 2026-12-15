@@ -141,6 +141,7 @@ library
                     , Haskbike.Server.LatestQueriesComponent
                     , Haskbike.Server.ExternalAssets
                     , Haskbike.Server.Middleware.Timing
+                    , Haskbike.ServerConfig
                     , Haskbike.ServerEnv
 
     -- Modules included in this library but not exported.
@@ -160,6 +161,7 @@ library
                     , cassava
                     , co-log
                     , containers
+                    , effectful
                     , exceptions
                     , mtl
                     , text
