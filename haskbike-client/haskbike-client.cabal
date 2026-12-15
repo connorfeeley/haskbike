@@ -76,7 +76,6 @@ library
                     , Haskbike.API.Client
                     , Haskbike.API.BikeShareAPI
                     , Haskbike.API.ClientLifted
-                    , Haskbike.API.ClientUtils
                     , Haskbike.API.MockServer
                     , Haskbike.API.ResponseWrapper
                     , Haskbike.API.APIVersion

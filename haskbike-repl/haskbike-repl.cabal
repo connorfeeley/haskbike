@@ -1,0 +1,81 @@
+cabal-version:      3.0
+name:               haskbike-repl
+version:            4.0.0
+synopsis:           Interactive REPL runners and exploratory debug helpers for Toronto Bike Share.
+homepage:           https://github.com/connorfeeley/haskbike
+license:            BSD-3-Clause
+license-file:       LICENSE
+author:             Connor Feeley
+maintainer:         git@cfeeley.org
+build-type:         Simple
+
+common compile-flags
+    ghc-options: -Wall -fwrite-ide-info -threaded
+    if os(linux)
+      ghc-options:       -optl-fuse-ld=gold
+      ld-options:        -fuse-ld=gold
+
+common common-extensions
+    default-extensions: OverloadedStrings
+                      , ExtendedDefaultRules
+                      , GADTs
+                      , ApplicativeDo
+                      , LambdaCase
+                      , PatternSynonyms
+                      , TupleSections
+                      , ScopedTypeVariables
+
+library
+    import:           compile-flags
+                    , common-extensions
+
+    exposed-modules:  Haskbike.REPL
+                    , Haskbike.REPL.Client
+                    , Haskbike.REPL.Database
+                    , Haskbike.REPL.Maintenance
+                    , Haskbike.REPL.Oddities
+
+    build-depends:    base
+                    , haskbike-core
+                    , haskbike-client
+                    , haskbike-database
+                    , haskbike-server
+                    , haskbike-cli
+
+                    , beam-core
+                    , beam-postgres
+                    , effectful
+                    , http-client
+                    , http-client-tls
+                    , lens
+                    , resource-pool >= 0.4.0.0
+                    , servant-client
+                    , servant-server
+                    , text
+                    , time
+
+    hs-source-dirs:   src
+    default-language: GHC2021
+
+test-suite haskbike-repl-test
+    import:           compile-flags
+                    , common-extensions
+
+    type:             exitcode-stdio-1.0
+    hs-source-dirs:   test
+    main-is:          Main.hs
+    ghc-options:      "-with-rtsopts=-N"
+
+    build-depends:    base
+                    , haskbike-database
+                    , haskbike-repl
+                    , beam-core
+                    , effectful
+                    , postgresql-simple
+                    , servant-server
+                    , tasty
+                    , tasty-hunit
+                    , time
+                    , tmp-postgres
+
+    default-language: GHC2021

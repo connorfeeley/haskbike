@@ -258,7 +258,7 @@ querySystemStatusAtRangeQ start end increment = withPostgres . runSelectReturnin
 
 {- Expression to query aggregate information from the latest statuses not later than a given time for each station.
 
->>> (AppEnv.runWithAppMDebug "haskbike" . withPostgres . runSelectReturningList . selectWith) $
+>>> (runPgDebug "haskbike" . runSelectReturningList . selectWith) $
       querySystemStatusAtRangeExpr
       (UTCTime (fromGregorian 2023 10 27) (timeOfDayToTime (TimeOfDay 06 00 00)))
       (UTCTime (fromGregorian 2023 10 27) (timeOfDayToTime (TimeOfDay 06 45 00)))

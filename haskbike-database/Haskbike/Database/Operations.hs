@@ -27,8 +27,6 @@ module Haskbike.Database.Operations
      , insertSystemInformation
      , insertSystemInformationPg
      , lockTableAndSleep
-     , printDisabledDocks
-     , queryDisabledDocks
      , queryRowCount
      , queryStationId
      , queryStationIdLike
@@ -80,16 +78,6 @@ import           Haskbike.Database.Tables.SystemInformation
 import           Haskbike.Effects.Database                   ( Database, withDbConnection, withPostgres,
                                                                withPostgresTransaction )
 
-import           Text.Pretty.Simple.Extras
-
-
--- | Query database for disabled docks, returning tuples of (name, num_docks_disabled).
-queryDisabledDocks :: Database :> es => Eff es [(Text.Text, Int32)] -- ^ List of tuples of (name, num_docks_disabled).
-queryDisabledDocks = withPostgres $ runSelectReturningList $ select disabledDocksExpr
-
--- | Helper function to print disabled docks.
-printDisabledDocks :: (Database :> es, IOE :> es) => Eff es ()
-printDisabledDocks = queryDisabledDocks >>= pPrintCompact
 
 -- | Query database for station status.
 queryStationStatus :: Database :> es

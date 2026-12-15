@@ -124,6 +124,15 @@
                   (self.generateOptparseApplicativeCompletions [ "haskbike" ])
                 ];
               };
+              haskbike-repl = { self, super, ... }: {
+                custom = pkg: pkgs.lib.pipe super.haskbike-repl [
+                  (pkgs.haskell.lib.compose.addTestToolDepends [ pkgs.postgresql ])
+                  (pkgs.haskell.lib.compose.overrideCabal (o: {
+                    # Flaky tmp-postgres tests (under Nix) on darwin.
+                    doCheck = if pkgs.stdenv.isDarwin then false else true;
+                  }))
+                ];
+              };
             };
 
             # defaults.packages = { }; # Disable default packages

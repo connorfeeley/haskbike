@@ -65,6 +65,9 @@ test PACKAGE='all':
 run *ARGS:
     {{ CABAL }} run haskbike-cli -- --plain -v {{ ARGS }}
 
+repl:
+    {{ CABAL }} repl haskbike-repl
+
 test-one PACKAGE PATTERN:
     {{ CABAL }} test {{ PACKAGE }} --test-show-details=direct --test-options='--pattern=/{{ PATTERN }}/'
 
