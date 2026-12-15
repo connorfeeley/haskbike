@@ -45,22 +45,23 @@ module Haskbike.Database.Operations
      ) where
 
 import           Control.Lens                                hiding ( reuse, (<.) )
-import           Control.Monad.Catch                         ( MonadCatch, MonadThrow )
 
 import           Data.Int                                    ( Int32 )
 import           Data.List                                   ( maximumBy, nubBy, partition )
 import qualified Data.Map                                    as Map
 import           Data.Maybe                                  ( catMaybes, fromMaybe, mapMaybe )
 import           Data.Ord                                    ( comparing )
-import           Data.Pool                                   ( withResource )
 import qualified Data.Text                                   as Text
 import           Data.Time
 
-import           Database.Beam
+import           Database.Beam                               hiding ( Database )
+import qualified Database.Beam                               as Beam
 import           Database.Beam.Backend.SQL.BeamExtensions
 import           Database.Beam.Postgres
 import           Database.PostgreSQL.Simple                  ( Only (..), execute_, query_ )
 import           Database.PostgreSQL.Simple.Transaction      ( withTransaction )
+
+import           Effectful
 
 import           GHC.Exts                                    ( fromString )
 import           GHC.Int                                     ( Int64 )
@@ -68,7 +69,6 @@ import           GHC.Int                                     ( Int64 )
 import qualified Haskbike.API.StationInformation             as AT
 import qualified Haskbike.API.StationStatus                  as AT
 import qualified Haskbike.API.SystemInformation              as AT
-import           Haskbike.AppEnv
 import           Haskbike.Database.BikeShare
 import           Haskbike.Database.Expressions
 import           Haskbike.Database.Operations.Dockings
@@ -77,23 +77,24 @@ import           Haskbike.Database.Tables.StationInformation
 import           Haskbike.Database.Tables.StationLookup
 import           Haskbike.Database.Tables.StationStatus
 import           Haskbike.Database.Tables.SystemInformation
+import           Haskbike.Effects.Database                   ( Database, withDbConnection, withPostgres,
+                                                               withPostgresTransaction )
 
 import           Text.Pretty.Simple.Extras
 
-import           UnliftIO                                    ( MonadUnliftIO )
-
 
 -- | Query database for disabled docks, returning tuples of (name, num_docks_disabled).
-queryDisabledDocks :: AppM [(Text.Text, Int32)] -- ^ List of tuples of (name, num_docks_disabled).
+queryDisabledDocks :: Database :> es => Eff es [(Text.Text, Int32)] -- ^ List of tuples of (name, num_docks_disabled).
 queryDisabledDocks = withPostgres $ runSelectReturningList $ select disabledDocksExpr
 
 -- | Helper function to print disabled docks.
-printDisabledDocks :: AppM ()
+printDisabledDocks :: (Database :> es, IOE :> es) => Eff es ()
 printDisabledDocks = queryDisabledDocks >>= pPrintCompact
 
 -- | Query database for station status.
-queryStationStatus :: Maybe Integer                              -- ^ Limit number of rows returned.
-                   -> AppM [(StationInformation, StationStatus)] -- ^ List of tuples of (station information, station status).
+queryStationStatus :: Database :> es
+                   => Maybe Integer                                -- ^ Limit number of rows returned.
+                   -> Eff es [(StationInformation, StationStatus)] -- ^ List of tuples of (station information, station status).
 queryStationStatus limit =
   withPostgres $ runSelectReturningList $ select $
   queryStationStatusExpr limit
@@ -112,13 +113,14 @@ queryStationStatusFields =
 
 
 {- | Query database for all station information. -}
-queryStationInformation :: AppM [StationInformation] -- ^ List of station information.
+queryStationInformation :: Database :> es => Eff es [StationInformation] -- ^ List of station information.
 queryStationInformation =
   withPostgres $ runSelectReturningList $ select $ all_ (bikeshareDb ^. bikeshareStationInformation)
 
 {- | Query database for station information corresponding to a list of station IDs. -}
-queryStationInformationByIds :: [Int]                   -- ^ List of station IDs to query.
-                             -> AppM [StationInformation] -- ^ List of station information.
+queryStationInformationByIds :: Database :> es
+                             => [Int]                       -- ^ List of station IDs to query.
+                             -> Eff es [StationInformation] -- ^ List of station information.
 queryStationInformationByIds ids =
   withPostgres $ runSelectReturningList $ select $ do
   info   <- all_ (bikeshareDb ^. bikeshareStationInformation)
@@ -128,17 +130,17 @@ queryStationInformationByIds ids =
     ids' = fromIntegral <$> ids
 
 -- | Insert new station information into the database.
-insertStationInformation :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m)
-                         => [(UTCTime, AT.StationInformation)]          -- ^ List of 'StationInformation' from the API response.
-                         -> m [StationInformationT Identity] -- ^ List of 'StationInformation' that where inserted.
+insertStationInformation :: Database :> es
+                         => [(UTCTime, AT.StationInformation)]         -- ^ List of 'StationInformation' from the API response.
+                         -> Eff es [StationInformationT Identity] -- ^ List of 'StationInformation' that where inserted.
 insertStationInformation stations = do
   (_, _, inserted) <- insertStationInformation' stations
   pure inserted
 
-insertStationInformation' :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m)
+insertStationInformation' :: Database :> es
                           => [(UTCTime, AT.StationInformation)]
                           -- ^ List of 'StationInformation' from the API response.
-                          -> m ([StationInformation], [StationInformation], [StationInformation])
+                          -> Eff es ([StationInformation], [StationInformation], [StationInformation])
                           -- ^ List of 'StationInformation' that were: (active, updated, inserted).
 insertStationInformation' =
   -- Use a transaction to ensure that the database is not left in an inconsistent state.
@@ -180,10 +182,10 @@ insertStationInformation'Pg stations = do
      idsToUpdate = map (fromIntegral . _infoId . fst)
 
 -- | Transactional wrapper for 'insertStationInformationHistoricPg'.
-insertStationInformationHistoric :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m)
+insertStationInformationHistoric :: Database :> es
                                  => [(UTCTime, AT.StationInformation)]
                                  -- ^ List of 'StationInformation' from the API response, potentially out of chronological order.
-                                 -> m ([StationInformation], [StationInformation])
+                                 -> Eff es ([StationInformation], [StationInformation])
                                  -- ^ Rows inserted: (via the normal/newer path, directly as inactive history).
 insertStationInformationHistoric =
   withPostgresTransaction . insertStationInformationHistoricPg
@@ -260,9 +262,9 @@ stationInfoMostlyEq (_reported, apiInfo) dbInfo =
 {- |
 Insert station statuses into the database.
 -}
-insertStationStatus :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m)
+insertStationStatus :: Database :> es
                     => [AT.StationStatus] -- ^ List of 'AT.StationStatus' from the API response.
-                    -> m [StationStatus]
+                    -> Eff es [StationStatus]
 insertStationStatus apiStatus =
   withPostgresTransaction $ do
     info <- runSelectReturningList $ select $
@@ -298,9 +300,9 @@ insertStationStatus apiStatus =
 
 
 -- | Transactional wrapper for 'insertStationStatusAsOfPg'.
-insertStationStatusAsOf :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m)
+insertStationStatusAsOf :: Database :> es
                         => [AT.StationStatus] -- ^ List of 'AT.StationStatus' from the API response, potentially out of chronological order.
-                        -> m [StationStatus]
+                        -> Eff es [StationStatus]
 insertStationStatusAsOf =
   withPostgresTransaction . insertStationStatusAsOfPg
 
@@ -368,10 +370,11 @@ insertStationStatusAsOfPg apiStatus = do
 {- |
 Query the statuses for a station between two times.
 -}
-queryStationStatusBetween :: Int                  -- ^ Station ID.
-                          -> UTCTime              -- ^ Start time.
-                          -> UTCTime              -- ^ End time.
-                          -> AppM [StationStatus] -- ^ List of 'StationStatus' for the given station between the given times.
+queryStationStatusBetween :: Database :> es
+                          => Int                    -- ^ Station ID.
+                          -> UTCTime                -- ^ Start time.
+                          -> UTCTime                -- ^ End time.
+                          -> Eff es [StationStatus] -- ^ List of 'StationStatus' for the given station between the given times.
 queryStationStatusBetween stationId startTime endTime =
   withPostgres $ runSelectReturningList $ select $
   statusBetweenExpr (fromIntegral stationId) startTime endTime
@@ -379,9 +382,9 @@ queryStationStatusBetween stationId startTime endTime =
 {- |
 Query the station name given a station ID.
 -}
-queryStationName :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m)
-                 => Int                 -- ^ Station ID.
-                 -> m (Maybe String) -- ^ Station name assosicated with the given station ID.
+queryStationName :: Database :> es
+                 => Int                   -- ^ Station ID.
+                 -> Eff es (Maybe String) -- ^ Station name assosicated with the given station ID.
 queryStationName stationId = do
   info <- withPostgres $ runSelectReturningOne $ selectWith $ infoByIdE [fromIntegral stationId]
 
@@ -404,8 +407,9 @@ Get ID for "Wellesley Station Green P":
 >>> queryStationId "Wellesley Station Green P"
 Just 7001
 -}
-queryStationId :: String           -- ^ Station ID.
-               -> AppM (Maybe Int) -- ^ Station ID assosicated with the given station name, if found.
+queryStationId :: Database :> es
+               => String             -- ^ Station ID.
+               -> Eff es (Maybe Int) -- ^ Station ID assosicated with the given station name, if found.
 queryStationId stationName = do
   info <- withPostgres $ runSelectReturningOne $ select $ queryStationIdExpr stationName
 
@@ -431,9 +435,9 @@ Search for station names containing "Joe Shuster":
 
 __Return:__ Tuples of (station ID, station name) matching the searched name, using SQL `LIKE` semantics.
 -}
-queryStationIdLike :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m)
-                   => String               -- ^ Station ID.
-                   -> m [(Int, String)]  -- ^ Tuples of (station ID, name) for stations that matched the query.
+queryStationIdLike :: Database :> es
+                   => String                -- ^ Station ID.
+                   -> Eff es [(Int, String)] -- ^ Tuples of (station ID, name) for stations that matched the query.
 queryStationIdLike stationName = do
   info <- withPostgres $ runSelectReturningList $ select $ queryStationIdLikeExpr stationName
 
@@ -443,9 +447,9 @@ queryStationIdLike stationName = do
                      )) info
 
 -- | Query the latest status for a station.
-queryStationStatusLatest :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m)
-                         => Int                       -- ^ Station ID.
-                         -> m (Maybe StationStatus) -- ^ Latest 'StationStatus' for the given station.
+queryStationStatusLatest :: Database :> es
+                         => Int                          -- ^ Station ID.
+                         -> Eff es (Maybe StationStatus) -- ^ Latest 'StationStatus' for the given station.
 queryStationStatusLatest station_id = withPostgres $ runSelectReturningOne $ select $ limit_ 1 $ do
   info   <- all_ (bikeshareDb ^. bikeshareStationInformation)
   guard_ (_infoStationId info ==. val_ ( fromIntegral station_id))
@@ -455,31 +459,33 @@ queryStationStatusLatest station_id = withPostgres $ runSelectReturningOne $ sel
   pure status
 
 -- | Count the number of rows in a given table.
-queryRowCount :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, Beamable table, Database Postgres db)
+queryRowCount :: (Database :> es, Beamable table, Beam.Database Postgres db)
               => Getting (DatabaseEntity Postgres db (TableEntity table)) (DatabaseSettings Postgres BikeshareDb) (DatabaseEntity Postgres db (TableEntity table))
               -- ^ Lens to the table in the database.
-              -> m Int     -- ^ Count of rows in the specified table.
+              -> Eff es Int     -- ^ Count of rows in the specified table.
 queryRowCount table = fromIntegral . fromMaybe 0 <$> withPostgres (runSelectReturningOne $ select $
     aggregate_ (\_ -> as_ @Int32 countAll_)
     (all_ (bikeshareDb ^. table)))
 
 -- | Function to query the size of a table.
-queryTableSize :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m, MonadFail m)
+queryTableSize :: Database :> es
                => String                -- ^ Name of the table.
-               -> m (Maybe String)    -- ^ Size of the table.
+               -> Eff es (Maybe String) -- ^ Size of the table.
 queryTableSize tableName = do
-  pool <- withConnPool
-  [Only size] <- liftIO (withResource pool (\conn -> query_ conn $ fromString ("SELECT pg_size_pretty(pg_total_relation_size('" ++ tableName ++ "'))")))
-  return size
+  rows <- withDbConnection $ \conn ->
+    query_ conn $ fromString ("SELECT pg_size_pretty(pg_total_relation_size('" ++ tableName ++ "'))")
+  pure $ case rows of
+    [Only size] -> size
+    _           -> Nothing
 
 -- | Per-row return for 'querySystemStatusAtRange'. The trailing 8-tuple carries per-vehicle-type
 -- sums in the order (Boost, Iconic, EFit, EFitG5, CHLOE, Cosmo, Astro, Metro).
-querySystemStatusAtRange :: (HasEnv env m, MonadIO m, MonadCatch m)
+querySystemStatusAtRange :: Database :> es
                          => UTCTime -> UTCTime -> Integer
-                         -> m [( UTCTime
-                               , Integer, Integer, Integer, Integer
-                               , (Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer)
-                               )]
+                         -> Eff es [( UTCTime
+                                    , Integer, Integer, Integer, Integer
+                                    , (Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer)
+                                    )]
 querySystemStatusAtRange earliestTime latestTime intervalMins = do
   -- Execute query expression, returning 'Just (tup)' if one row was returned; otherwise 'Nothing'.
   statusAtTime <-
@@ -508,11 +514,12 @@ querySystemStatusAtRange earliestTime latestTime intervalMins = do
       )
 
 -- | Insert system information into the database.
-insertSystemInformation :: UTCTime
+insertSystemInformation :: Database :> es
+                        => UTCTime
                         -- ^ Time at which the system information was reported.
                         -> AT.SystemInformation
                         -- ^ List of 'SystemInformation' from the API response.
-                        -> AppM ([SystemInformation], [SystemInformationCount])
+                        -> Eff es ([SystemInformation], [SystemInformationCount])
                         -- ^ List of 'SystemInformation' that where inserted.
 insertSystemInformation reported inf = do
   insertedInfo <- withPostgres $ runInsertReturningList $
@@ -546,22 +553,20 @@ insertSystemInformationPg reported inf = do
   pure (length insertedInfo + length insertedInfoCount)
 
 -- | Sleep the database for a given number of seconds.
-sleepDatabaseFor :: (HasEnv env m, MonadIO m, MonadCatch m, MonadUnliftIO m) => Int -> m ()
-sleepDatabaseFor seconds = do
-  pool <- getDBConnectionPool
-  _ :: [Only ()] <- liftIO $ withResource pool $ \conn ->
-    withTransaction conn $
-        query_ conn (fromString ("SELECT pg_sleep(" ++ show seconds ++ ")"))
-  pure ()
+sleepDatabaseFor :: Database :> es => Int -> Eff es ()
+sleepDatabaseFor seconds =
+  withDbConnection $ \conn -> do
+    _ :: [Only ()] <- withTransaction conn $
+      query_ conn (fromString ("SELECT pg_sleep(" ++ show seconds ++ ")"))
+    pure ()
 
 
 -- | Lock a table and then for a given number of seconds.
-lockTableAndSleep :: (HasEnv env m, MonadIO m, MonadCatch m, MonadUnliftIO m) => String -> Int -> m ()
-lockTableAndSleep tableName seconds = do
-  pool <- getDBConnectionPool
-  _ :: () <- liftIO $ withResource pool $ \conn ->
-    withTransaction conn $ do
-        _ :: Int64 <- execute_ conn (fromString ("LOCK TABLE " <> tableName <> " IN ACCESS EXCLUSIVE MODE"))
-        _ :: [Only ()] <- query_ conn (fromString ("SELECT pg_sleep(" ++ show seconds ++ ")"))
-        pure ()
-  pure ()
+lockTableAndSleep :: Database :> es => String -> Int -> Eff es ()
+lockTableAndSleep tableName seconds =
+  withDbConnection $ \conn -> do
+    _ :: () <- withTransaction conn $ do
+      _ :: Int64 <- execute_ conn (fromString ("LOCK TABLE " <> tableName <> " IN ACCESS EXCLUSIVE MODE"))
+      _ :: [Only ()] <- query_ conn (fromString ("SELECT pg_sleep(" ++ show seconds ++ ")"))
+      pure ()
+    pure ()
