@@ -2,6 +2,7 @@
 
 module TestDatabaseRoundtrip
      ( unit_roundtripStationInformation
+     , unit_roundtripStationStatusStrings
      , unit_roundtripStationStatusVehicleTypes
      ) where
 
@@ -98,6 +99,29 @@ unit_roundtripStationStatusVehicleTypes = withTempDbM Silent setupTestDatabase $
       lookupCount vt = maybe 0 AT.vehicleTypeCnt (Map.lookup vt (AT._statusVehicleTypesAvailable apiRoundtrip))
   liftIO $ forM_ vtaCounts $ \(vt, expected) ->
     assertEqual ("API roundtrip count for " <> show vt) expected (lookupCount vt)
+
+
+-- | Every 'AT.StationStatusString' constructor (including 'AT.NotInService') must roundtrip through Postgres.
+unit_roundtripStationStatusStrings :: IO ()
+unit_roundtripStationStatusStrings = withTempDbM Silent setupTestDatabase $ do
+  infoResp <- liftIO $ getDecodedFileInformation "test/json/station_information-1.json"
+  void $ insertStationInformation (map (_respLastUpdated infoResp, ) (_respData infoResp))
+
+  let stationId :: Int = AT.infoStationId (head (_respData infoResp))
+      allStatuses = [minBound..maxBound :: AT.StationStatusString]
+      apiStatuses =
+        [ (sampleStatus stationId [])
+            { AT._statusStatus       = st
+            , AT._statusLastReported = Just (read ("2026-01-01 00:0" <> show idx <> ":00 UTC"))
+            }
+        | (idx :: Int, st) <- zip [0..] allStatuses
+        ]
+
+  inserted <- insertStationStatus apiStatuses
+  liftIO $ assertEqual "Inserted status row count" (length allStatuses) (length inserted)
+
+  let roundtripped = map (AT._statusStatus . fromBeamStationStatusToJSON) (sortOn (AT._statusLastReported . fromBeamStationStatusToJSON) inserted)
+  liftIO $ assertEqual "All StationStatusString values preserved" allStatuses roundtripped
 
 
 -- | Build an 'AT.StationStatus' for a given station, with the supplied vehicle-type counts.

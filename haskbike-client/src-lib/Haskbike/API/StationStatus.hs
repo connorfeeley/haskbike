@@ -47,41 +47,47 @@ import           Haskbike.API.VehicleType
 
 -- | Enumeration representing a BikeShare station status string.
 data StationStatusString where
-  InService   :: StationStatusString
-  Maintenance :: StationStatusString
-  Planned     :: StationStatusString
-  EndOfLife   :: StationStatusString
-  deriving (Eq, Generic, Ord)
+  InService    :: StationStatusString
+  Maintenance  :: StationStatusString
+  Planned      :: StationStatusString
+  EndOfLife    :: StationStatusString
+  NotInService :: StationStatusString
+  deriving (Eq, Generic, Ord, Enum, Bounded)
 
 instance Show StationStatusString where
-  show InService   = "IN_SERVICE"
-  show Maintenance = "MAINTENANCE"
-  show Planned     = "PLANNED"
-  show EndOfLife   = "END_OF_LIFE"
+  show InService    = "IN_SERVICE"
+  show Maintenance  = "MAINTENANCE"
+  show Planned      = "PLANNED"
+  show EndOfLife    = "END_OF_LIFE"
+  show NotInService = "NOT_IN_SERVICE"
 
 instance Read StationStatusString where
   readsPrec _ = fromRight [] . parseOnly parser . T.pack
     where
     parser :: Parser [(StationStatusString, String)]
     parser = choice
-      [ string "IN_SERVICE"  $> [(InService, "")]
-      , string "PLANNED"     $> [(Planned,   "")]
-      , string "END_OF_LIFE" $> [(EndOfLife, "")]
+      [ string "IN_SERVICE"     $> [(InService,    "")]
+      , string "MAINTENANCE"    $> [(Maintenance,  "")]
+      , string "PLANNED"        $> [(Planned,      "")]
+      , string "END_OF_LIFE"    $> [(EndOfLife,    "")]
+      , string "NOT_IN_SERVICE" $> [(NotInService, "")]
       ]
 
 instance ToJSON StationStatusString where
-  toJSON InService   = String (T.pack "IN_SERVICE")
-  toJSON Maintenance = String (T.pack "MAINTENANCE")
-  toJSON Planned     = String (T.pack "PLANNED")
-  toJSON EndOfLife   = String (T.pack "END_OF_LIFE")
+  toJSON InService    = String (T.pack "IN_SERVICE")
+  toJSON Maintenance  = String (T.pack "MAINTENANCE")
+  toJSON Planned      = String (T.pack "PLANNED")
+  toJSON EndOfLife    = String (T.pack "END_OF_LIFE")
+  toJSON NotInService = String (T.pack "NOT_IN_SERVICE")
 
 instance FromJSON StationStatusString where
   parseJSON = withText "StationStatusString" $ \t -> case t of
-     "IN_SERVICE"  -> return InService
-     "MAINTENANCE" -> return Maintenance
-     "PLANNED"     -> return Planned
-     "END_OF_LIFE" -> return EndOfLife
-     _             -> fail ("Invalid StationStatusString: " ++ show t)
+     "IN_SERVICE"     -> return InService
+     "MAINTENANCE"    -> return Maintenance
+     "PLANNED"        -> return Planned
+     "END_OF_LIFE"    -> return EndOfLife
+     "NOT_IN_SERVICE" -> return NotInService
+     _                -> fail ("Invalid StationStatusString: " ++ show t)
 
 -- | Type representing a BikeShare station's status.
 data StationStatus where

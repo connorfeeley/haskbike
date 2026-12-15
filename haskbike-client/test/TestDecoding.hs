@@ -53,12 +53,13 @@ tests = testGroup "Decoding tests"
   , stationInformationMissingRentalMethods
   , stationInformationMissingPhysicalConfiguration
   , stationStatus
+  , stationStatusStringRoundtrip
   , systemInformation
   , systemRegions
   , systemPricingPlans
   ]
 
-versions, vehicleTypes, vehicleTypeRoundtrip, stationInformation, stationInformationMissingRentalMethods, stationInformationMissingPhysicalConfiguration, stationStatus, systemInformation, systemRegions, systemPricingPlans :: TestTree
+versions, vehicleTypes, vehicleTypeRoundtrip, stationInformation, stationInformationMissingRentalMethods, stationInformationMissingPhysicalConfiguration, stationStatus, stationStatusStringRoundtrip, systemInformation, systemRegions, systemPricingPlans :: TestTree
 
 versions                               = testCase "Decode versions"             (buildTestCase (undefined :: ResponseWrapper [APIVersion])         "gbfs_versions.json")
 vehicleTypes                           = testCase "Decode vehicle types"        (buildTestCase (undefined :: ResponseWrapper [VehicleTypeFull])    "vehicle_types.json")
@@ -80,3 +81,10 @@ vehicleTypeRoundtrip = testCase "TorontoVehicleType roundtrip (all constructors)
     case eitherDecode (encode vt) of
       Left err      -> assertFailure $ "Failed to decode " ++ show vt ++ ": " ++ err
       Right decoded -> assertEqual ("Roundtrip for " ++ show vt) vt decoded
+
+stationStatusStringRoundtrip = testCase "StationStatusString JSON and Read/Show roundtrip (all constructors)" $
+  forM_ [minBound..maxBound :: StationStatusString] $ \st -> do
+    case eitherDecode (encode st) of
+      Left err      -> assertFailure $ "Failed to decode " ++ show st ++ ": " ++ err
+      Right decoded -> assertEqual ("JSON roundtrip for " ++ show st) st decoded
+    assertEqual ("Read/Show roundtrip for " ++ show st) st (read (show st))
