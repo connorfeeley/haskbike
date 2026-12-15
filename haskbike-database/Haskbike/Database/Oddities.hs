@@ -5,28 +5,28 @@ module Haskbike.Database.Oddities
      , queryStationStatusCapacityMismatchE
      ) where
 
-import           Colog
-
 import           Control.Arrow                               ( (&&&) )
 import           Control.Lens                                hiding ( reuse, (<.) )
 import           Control.Monad
-import           Control.Monad.Catch                         ( MonadCatch )
 
 import           Data.Int                                    ( Int32 )
 import qualified Data.List.NonEmpty                          as NE
 import qualified Data.Text                                   as T
 import           Data.Time
 
-import           Database.Beam
+import           Database.Beam                               hiding ( Database )
 import           Database.Beam.Postgres                      ( Postgres )
 import qualified Database.Beam.Postgres                      as Pg
 import           Database.Beam.Postgres.Full                 hiding ( insert )
 
-import           Haskbike.AppEnv
+import           Effectful
+
 import           Haskbike.Database.BikeShare
 import           Haskbike.Database.Operations.Utils
 import           Haskbike.Database.Tables.StationInformation
 import           Haskbike.Database.Tables.StationStatus
+import           Haskbike.Effects.Database                   ( Database, withPostgres )
+import           Haskbike.Effects.Log                        ( Log, logInfo )
 
 
 {-
@@ -78,14 +78,14 @@ sumStatus status = status ^. statusNumBikesAvailable +
 
 -- | Query for the station status capacity mismatch and analyze the results.
 -- analyzeStationStatusCapacityMismatch :: Maybe Int32 -> UTCTime -> UTCTime -> m ()
-analyzeStationStatusCapacityMismatch :: (HasEnv env m, MonadCatch m) => Maybe Int32 -> UTCTime -> UTCTime -> m [(Int32, StationInformation, StationStatus)]
+analyzeStationStatusCapacityMismatch :: (Database :> es, Log :> es) => Maybe Int32 -> UTCTime -> UTCTime -> Eff es [(Int32, StationInformation, StationStatus)]
 analyzeStationStatusCapacityMismatch stationId startTime endTime = do
   _mismatched@(count, info, status) <- unzip3 <$> (withPostgres . runSelectReturningList . selectWith)
     (queryStationStatusCapacityMismatchE stationId startTime endTime)
   processMismatchedRecords $ zip3 count info status
   pure $ zip3 count info status
 
-processMismatchedRecords :: (Monad m, HasEnv env m) => [(Int32, StationInformation, StationStatus)] -> m ()
+processMismatchedRecords :: Log :> es => [(Int32, StationInformation, StationStatus)] -> Eff es ()
 processMismatchedRecords mismatched = do
   logInfo $ "Queried " <> (T.pack . show . maximum) count <> " status rows total"
   logInfo $ (T.pack . show . length) mismatched <> " status rows didn't match capacity"
