@@ -41,7 +41,6 @@ module Haskbike.Database.Expressions
 
 import           Control.Arrow                               ( (&&&) )
 import           Control.Lens                                hiding ( reuse, (<.) )
-import           Control.Monad.Catch                         ( MonadCatch )
 
 import           Data.Containers.ListUtils
 import           Data.Int                                    ( Int32 )
@@ -53,7 +52,7 @@ import qualified Data.Text                                   as Text
 import           Data.Time
 import           Data.Time.Extras
 
-import           Database.Beam
+import           Database.Beam                               hiding ( Database )
 import           Database.Beam.Backend                       ( HasSqlValueSyntax, timestampType )
 import           Database.Beam.Backend.SQL                   ( BeamSqlBackend, HasSqlValueSyntax (..) )
 import           Database.Beam.Backend.SQL.BeamExtensions    ( BeamHasInsertOnConflict (anyConflict, onConflictDoNothing),
@@ -65,11 +64,12 @@ import           Database.Beam.Postgres.Syntax
 import qualified Database.Beam.Query.Adhoc                   as Adhoc
 import           Database.Beam.Query.CTE                     ( QAnyScope )
 
+import           Effectful
+
 import qualified Haskbike.API.ResponseWrapper                as AT
 import qualified Haskbike.API.StationInformation             as AT
 import qualified Haskbike.API.StationStatus                  as AT
 import qualified Haskbike.API.SystemInformation              as AT
-import           Haskbike.AppEnv
 import           Haskbike.Database.BikeShare
 import           Haskbike.Database.DaysAgo
 import           Haskbike.Database.EndpointQueried
@@ -79,6 +79,7 @@ import           Haskbike.Database.Tables.StationInformation
 import           Haskbike.Database.Tables.StationLookup
 import           Haskbike.Database.Tables.StationStatus
 import           Haskbike.Database.Tables.SystemInformation
+import           Haskbike.Effects.Database                   ( Database, withPostgres )
 import           Haskbike.TimeInterval
 
 import           Text.Pretty.Simple.Extras
@@ -101,7 +102,7 @@ systemStatusBetweenExpr start_time end_time =
            )
     pure status
 
-statusBetween :: (HasEnv env m, MonadIO m, MonadCatch m) => Int -> UTCTime -> UTCTime -> m [StationStatus]
+statusBetween :: Database :> es => Int -> UTCTime -> UTCTime -> Eff es [StationStatus]
 statusBetween stationId startTime endTime = do
   withPostgres .
     runSelectReturningList . select $ -- limit_ 10000 $
@@ -136,7 +137,7 @@ statusInfoBetweenExpr stationId startTime endTime = do
   pure (info, status)
 
 
-infoByIdQ :: (HasEnv env m, MonadIO m, MonadCatch m) => Int -> m [StationInformation]
+infoByIdQ :: Database :> es => Int -> Eff es [StationInformation]
 infoByIdQ stationId = withPostgres . runSelectReturningList . selectWith $ infoByIdE [fromIntegral stationId]
 
 -- | Expression to query information for stations by their IDs.
@@ -220,7 +221,7 @@ queryLatestStatusBetweenExpr earliestTime latestTime = do
     )
 
 
-queryStationBefore :: (HasEnv env m, MonadIO m, MonadCatch m) => UTCTime -> m [(StationInformation, StationStatus)]
+queryStationBefore :: Database :> es => UTCTime -> Eff es [(StationInformation, StationStatus)]
 queryStationBefore latestTime = withPostgres . runSelectReturningList . select $
   queryStationBeforeExpr latestTime
 
@@ -246,12 +247,12 @@ mkTime  = (`cast_` (DataType $ timestampType Nothing True)) . val_
 -- Returns one row per time interval. The trailing 8-tuple carries per-vehicle-type sums in the order
 -- (boost, iconic, efit, efit_g5, chloe, cosmo, astro, metro) — packaged as a tuple to stay within
 -- beam's 8-tuple Beamable limit.
-querySystemStatusAtRangeQ :: (HasEnv env m, MonadIO m, MonadCatch m)
+querySystemStatusAtRangeQ :: Database :> es
                           => UTCTime -> UTCTime -> Integer
-                          -> m [( UTCTime
-                                , Int32, Int32, Int32, Int32
-                                , (Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32)
-                                )]
+                          -> Eff es [( UTCTime
+                                     , Int32, Int32, Int32, Int32
+                                     , (Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32)
+                                     )]
 querySystemStatusAtRangeQ start end increment = withPostgres . runSelectReturningList . selectWith $
     querySystemStatusAtRangeExpr start end increment
 
@@ -490,7 +491,7 @@ queryLatestSystemInfoBetweenE startT endT = do
   pure $ reuse sysInfoCte
 
 -- | Get the latest query logs for each endpoint.
-queryLatestQueryLogs :: (MonadCatch m, HasEnv env m) => m [QueryLog]
+queryLatestQueryLogs :: Database :> es => Eff es [QueryLog]
 queryLatestQueryLogs = withPostgres . runSelectReturningList $ select $ queryLatestQueryLogsE
 
 
@@ -605,9 +606,9 @@ maybeFilterDaysAgo _ Nothing                 = id
 -- and is not chronological once rows are replayed (a replayed row can
 -- get a higher @id@ than a chronologically later one already in the
 -- table).
-queryChargingInfrastructure :: (MonadCatch m, HasEnv env m)
+queryChargingInfrastructure :: Database :> es
                             => UTCTime
-                            -> m (Maybe (Int32, Int32))
+                            -> Eff es (Maybe (Int32, Int32))
 queryChargingInfrastructure atTime = withPostgres . runSelectReturningOne . selectWith $
   queryChargingInfrastructureE atTime
 
