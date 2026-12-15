@@ -11,15 +11,16 @@ module Haskbike.Database.Operations.Factors
      ) where
 
 import           Control.Lens                           hiding ( (.=) )
-import           Control.Monad.Catch                    ( MonadCatch )
 
 import           Data.Aeson
 
-import           Database.Beam                          hiding ( div_ )
+import           Database.Beam                          hiding ( Database, div_ )
 
-import           Haskbike.AppEnv
+import           Effectful
+
 import           Haskbike.Database.Expressions          ( integrateColumns )
 import           Haskbike.Database.StatusVariationQuery
+import           Haskbike.Effects.Database              ( Database, withPostgres )
 
 
 -- * Types and functions used to calculate availability integrals.
@@ -71,7 +72,7 @@ instance ToJSON StatusIntegral where
            , "metro_available_seconds"   .= intStatusSecMetroAvailable  integral
            ]
 
-queryIntegratedStatus :: (HasEnv env m, MonadIO m, MonadCatch m) => StatusVariationQuery -> m [StatusIntegral]
+queryIntegratedStatus :: Database :> es => StatusVariationQuery -> Eff es [StatusIntegral]
 queryIntegratedStatus variation = do
   integrals <- withPostgres $ runSelectReturningList $ selectWith $ integrateColumns variation
 
@@ -216,7 +217,7 @@ boundFloat x
   | isNaN x = 0.0
   | otherwise = x
 
-queryStatusFactors :: (HasEnv env m, MonadIO m, MonadCatch m) => StatusVariationQuery -> m [StatusFactor]
+queryStatusFactors :: Database :> es => StatusVariationQuery -> Eff es [StatusFactor]
 queryStatusFactors variation = map integralToFactor <$> queryIntegratedStatus variation
 
 sumStatusFactors :: StatusFactor -> Double
