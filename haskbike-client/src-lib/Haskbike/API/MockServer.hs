@@ -1,3 +1,4 @@
+{-# LANGUAGE DataKinds       #-}
 {-# LANGUAGE RecordWildCards #-}
 
 -- | Mock server for the PBSC bikeshare API.
@@ -10,11 +11,7 @@ module Haskbike.API.MockServer
      , runMockServer
      ) where
 
-import           Colog
-
-import           Control.Monad.Catch                  ( MonadCatch, throwM )
-import           Control.Monad.Except
-import           Control.Monad.Reader
+import           Control.Monad.Catch                  ( throwM )
 
 import           Data.Function                        ( (&) )
 import qualified Data.Map                             as Map
@@ -34,28 +31,28 @@ import           Haskbike.API.SystemPricingPlan
 import           Haskbike.API.SystemRegion
 import           Haskbike.API.VehicleType
 import           Haskbike.API.VehicleTypeFull
-import           Haskbike.AppEnv
 
+import Effectful
 import           Network.HTTP.Client                  ( Manager )
 import           Network.Wai.Handler.Warp             as Warp
 import           Network.Wai.Middleware.Gzip          ( GzipFiles (..), GzipSettings (..), defaultGzipSettings, gzip )
 import           Network.Wai.Middleware.RequestLogger ( logStdout, logStdoutDev )
 
 import qualified Servant                              as S
-import           Servant
+import           Servant    hiding ((:>))
 import           Servant.Client                       ( BaseUrl (BaseUrl), ClientError, ClientM, Scheme (Http),
                                                         mkClientEnv, runClientM )
 import qualified Servant.Server.Generic               as S
 import           Servant.Server.Generic
 
-import           UnliftIO
+import           UnliftIO (SomeException, catch)
 
 
 -- * Mock server implementation.
 
 -- | Mock server handlers.
-mockServer :: ( WithEnv (Env m) m, WithEnv (Env m) m )
-           => BikeShareAPIRoutes (AsServerT m)
+mockServer :: IOE :> es
+           => BikeShareAPIRoutes (AsServerT (Eff es))
 mockServer = BikeShareAPIRoutes { _versions           = mkResponseWrapper mockVersions
                                 , _vehicleTypes       = mkResponseWrapper mockVehicleTypes
                                 , _stationInformation = mockStationInformation -- Dynamic station info.
@@ -75,11 +72,10 @@ data MockServerLog where
   MockServerLogStdoutDev :: MockServerLog
 
 -- | Run the mock server.
-runMockServer :: (HasEnv (Env AppM) m, MonadCatch m, MonadUnliftIO m, MonadFail m)
-              => MockServerLog -> Int -> m ()
-runMockServer shouldLog port = do
-  env <- ask
-  liftIO $ runSettings serverSettings (logger shouldLog (serverApp env))
+runMockServer :: IOE :> es
+              => MockServerLog -> Int -> Eff es ()
+runMockServer shouldLog port =
+  liftIO $ runSettings serverSettings (logger shouldLog serverApp)
   where
     logger MockServerLogNever     = id
     logger MockServerLogStdout    = logStdout
@@ -93,10 +89,10 @@ runMockServer shouldLog port = do
                   & setTimeout 5
 
 -- | Natural transformation between server monad and Servant 'Handler' monad.
-serverNt :: Env AppM -> AppM a -> S.Handler a
-serverNt env action =
+serverNt :: Eff '[IOE] a -> S.Handler a
+serverNt action =
   liftIO $
-    runReaderT (unAppM action) env `catch` exceptionHandler
+    runEff action `catch` exceptionHandler
   where
     exceptionHandler :: SomeException -> IO a
     exceptionHandler ex = throwM (servantErrFromEx ex)
@@ -106,8 +102,8 @@ servantErrFromEx :: SomeException -> S.ServerError
 servantErrFromEx _ex = S.err500 { S.errBody = "Internal server error" }
 
 -- | Generic server representation.
-serverApp :: Env AppM -> S.Application
-serverApp state = S.genericServeT (serverNt state) mockServer
+serverApp :: S.Application
+serverApp = S.genericServeT serverNt mockServer
 
 
 -- * Helpers
