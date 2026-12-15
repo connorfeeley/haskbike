@@ -13,6 +13,8 @@ module Haskbike.Database.Operations.QueryLogs
      , markQueryLogReplayedPg
      , queryErrorsE
      , queryReplayableQueryLogs
+     , queryReplayableQueryLogsPage
+     , replayableQueryLogsAfterE
      , replayableQueryLogsE
      ) where
 
@@ -92,6 +94,19 @@ replayableQueryLogsE :: be ~ Postgres
                      -> Maybe Int32           -- ^ Restrict to a single query log ID.
                      -> Q be BikeshareDb s (QueryLogT (QGenExpr QValueContext be s))
 replayableQueryLogsE endpoint since until_ queryId =
+  replayableQueryLogsAfterE endpoint since until_ queryId Nothing
+
+-- | Keyset-paginated variant of 'replayableQueryLogsE', returning rows strictly after
+-- @(cursorTime, cursorId)@ in @(time ASC, id ASC)@ order. Includes an explicit @time >= cursorTime@
+-- predicate so PostgreSQL can apply the bound directly to @queries_endpoint_time_desc_idx@.
+replayableQueryLogsAfterE :: be ~ Postgres
+                          => Maybe EndpointQueried  -- ^ Restrict to a single endpoint.
+                          -> Maybe UTCTime          -- ^ Restrict to queries logged at or after this time (inclusive).
+                          -> Maybe UTCTime          -- ^ Restrict to queries logged at or before this time (inclusive).
+                          -> Maybe Int32            -- ^ Restrict to a single query log ID.
+                          -> Maybe (UTCTime, Int32) -- ^ Exclusive keyset cursor @(time, id)@.
+                          -> Q be BikeshareDb s (QueryLogT (QGenExpr QValueContext be s))
+replayableQueryLogsAfterE endpoint since until_ queryId afterCursor =
   orderBy_ (\q -> (asc_ (_queryLogTime q), asc_ (_queryLogId q))) $
   filter_' (\q -> _queryLogSuccess q ==?. val_ False &&?.
                   sqlBool_ (isJust_ (_queryLogErrJson q)) &&?.
@@ -100,9 +115,27 @@ replayableQueryLogsE endpoint since until_ queryId =
                   maybe (sqlBool_ (val_ True)) (\ep -> _queryLogEndpoint q ==?. val_ ep)              endpoint &&?.
                   maybe (sqlBool_ (val_ True)) (\t  -> sqlBool_ (_queryLogTime q >=. val_ t))         since &&?.
                   maybe (sqlBool_ (val_ True)) (\t  -> sqlBool_ (_queryLogTime q <=. val_ t))         until_ &&?.
-                  maybe (sqlBool_ (val_ True)) (\i  -> _queryLogId q ==?. val_ (SqlSerial i))         queryId
+                  maybe (sqlBool_ (val_ True)) (\i  -> _queryLogId q ==?. val_ (SqlSerial i))         queryId &&?.
+                  maybe (sqlBool_ (val_ True))
+                        (\(ct, cid) -> sqlBool_ (_queryLogTime q >=. val_ ct) &&?.
+                                       (sqlBool_ (_queryLogTime q >. val_ ct)
+                                        ||?. (sqlBool_ (_queryLogTime q ==. val_ ct) &&?. sqlBool_ (_queryLogId q >. val_ (SqlSerial cid)))))
+                        afterCursor
            ) $
   all_ (_bikeshareQueryLog bikeshareDb)
+
+-- | Fetch one bounded page of pending replayable query logs after an optional keyset cursor.
+queryReplayableQueryLogsPage :: Database :> es
+                             => Maybe EndpointQueried
+                             -> Maybe UTCTime
+                             -> Maybe UTCTime
+                             -> Maybe Int32
+                             -> Maybe (UTCTime, Int32)
+                             -> Integer
+                             -> Eff es [QueryLog]
+queryReplayableQueryLogsPage endpoint since until_ queryId afterCursor pageSize =
+  withPostgres $ runSelectReturningList $ select $
+  limit_ pageSize (replayableQueryLogsAfterE endpoint since until_ queryId afterCursor)
 
 -- | Query logs pending replay, oldest first. See 'replayableQueryLogsE' for the selection
 -- invariant and ordering rules. @since@/@until@ are both inclusive bounds on @time@; @limit@ caps

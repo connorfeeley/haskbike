@@ -19,7 +19,7 @@ import           Haskbike.API.ResponseWrapper           ( ResponseWrapper (..) )
 import           Haskbike.API.Utils                     ( StationStatusSimple (..), baseStatus,
                                                           stationStatusFromSimple )
 import           Haskbike.CLI.Options                   ( Command (..), ReplayOptions (..), commandParser )
-import           Haskbike.CLI.Replay                    ( ReplaySummary (..), replayQueryLog )
+import           Haskbike.CLI.Replay                    ( ReplaySummary (..), replayBatch, replayQueryLog )
 import           Haskbike.Database.BikeShare
 import           Haskbike.Database.EndpointQueried
 import           Haskbike.Database.Operations           ( insertStationInformation, queryRowCount )
@@ -38,9 +38,11 @@ tests :: TestTree
 tests = testGroup "Replay option parsing tests"
   [ testCase "Replay options parse" replayOptionsParseWithFlags
   , testCase "Replay options parse defaults" replayOptionsParseWithDefaults
+  , testCase "Replay options parse timestamp formats" replayOptionsParseTimestamps
   , testCase "Replay inserts a decodable failed query" replayInsertsDecodableFailedQuery
   , testCase "Replay leaves an undecodable body pending" replayLeavesUndecodableBodyPending
   , testCase "Replay dry run does not mark or insert" replayDryRunDoesNotMarkOrInsert
+  , testCase "Replay batch pages past undecodable rows" replayBatchPagesAcrossCursor
   , testCase "Replay records a failing query and continues" replayRecordsFailingQueryAndContinues
   ]
 
@@ -69,6 +71,49 @@ replayOptionsParseWithDefaults =
                                      , optReplayId       = Nothing
                                      , optReplayDryRun   = False
                                      }
+
+-- | Parsing @--since@ and @--until@ accepts ISO-8601, space+UTC, bare UTC, and date-only formats.
+replayOptionsParseTimestamps :: IO ()
+replayOptionsParseTimestamps = do
+  assertReplayOptionsParseTo ["replay", "--since", "2026-06-12T00:00:00Z", "--until", "2026-06-13 12:30:00 UTC"]
+    expected { optReplaySince = Just t1, optReplayUntil = Just t2 }
+  assertReplayOptionsParseTo ["replay", "--since", "2026-06-12 00:00:00", "--until", "2026-06-13"]
+    expected { optReplaySince = Just t1, optReplayUntil = Just t3 }
+  where
+    t1 = UTCTime (fromGregorian 2026 6 12) 0
+    t2 = UTCTime (fromGregorian 2026 6 13) (12 * 3600 + 30 * 60)
+    t3 = UTCTime (fromGregorian 2026 6 13) 0
+    expected = ReplayOptions { optReplayEndpoint = Nothing
+                             , optReplaySince    = Nothing
+                             , optReplayUntil    = Nothing
+                             , optReplayLimit    = Nothing
+                             , optReplayId       = Nothing
+                             , optReplayDryRun   = False
+                             }
+
+-- | 'replayBatch' pages in bounded keyset chunks and advances past undecodable rows without looping.
+replayBatchPagesAcrossCursor :: IO ()
+replayBatchPagesAcrossCursor = withTempDbM Silent migrateDB $ do
+  infoResponse <- liftIO $ getDecodedFileInformation "test/json/station_information-1.json"
+  void $ insertQueryLog (QueryFailure t1 StationInformationEP "decode" (toJSON infoResponse))
+  void $ insertQueryLog (QueryFailure t2 StationInformationEP "decode" (object ["nonsense" .= True]))
+  void $ insertQueryLog (QueryFailure t3 StationInformationEP "decode" (toJSON infoResponse))
+
+  let opts = ReplayOptions { optReplayEndpoint = Just StationInformationEP
+                           , optReplaySince    = Nothing
+                           , optReplayUntil    = Nothing
+                           , optReplayLimit    = Nothing
+                           , optReplayId       = Nothing
+                           , optReplayDryRun   = True
+                           }
+  summary <- replayBatch 1 opts
+  liftIO $ assertEqual "Considered all 3 rows across 3 pages" 3 (rsConsidered summary)
+  liftIO $ assertEqual "2 decodable rows"                     2 (rsReplayed summary)
+  liftIO $ assertEqual "1 undecodable row"                    1 (rsUndecodable summary)
+  where
+    t1 = UTCTime (fromGregorian 2026 6 1) 0
+    t2 = UTCTime (fromGregorian 2026 6 2) 0
+    t3 = UTCTime (fromGregorian 2026 6 3) 0
 
 -- | Assert that parsing the given command-line arguments produces the 'Replay' command
 -- carrying exactly the given 'ReplayOptions'.

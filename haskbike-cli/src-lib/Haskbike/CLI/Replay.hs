@@ -8,6 +8,7 @@ module Haskbike.CLI.Replay
      , ReplaySummary (..)
      , dispatchReplay
      , formatReplaySummary
+     , replayBatch
      , replayPayloadPg
      , replayQueryLog
      ) where
@@ -17,11 +18,13 @@ import           Control.Monad                          ( foldM, when )
 
 import           Data.Aeson                             ( FromJSON, Result (..), Value (..), fromJSON )
 import qualified Data.ByteString.Char8                  as BS
+import qualified Data.List.NonEmpty                     as NE
 import           Data.Maybe                             ( isJust )
 import qualified Data.Text                              as T
 import           Data.Text.Lazy                         ( Text, pack )
 import           Data.Time                              ( getCurrentTime )
 
+import           Database.Beam.Backend                  ( SqlSerial (..) )
 import           Database.Beam.Postgres                 ( Pg, SqlError (sqlErrorMsg) )
 
 import           Effectful
@@ -36,8 +39,9 @@ import           Haskbike.Database.EndpointQueried
 import           Haskbike.Database.Operations           ( insertStationInformationHistoricPg, insertStationStatusAsOfPg,
                                                           insertSystemInformationPg )
 import           Haskbike.Database.Operations.QueryLogs ( decodeJsonError, markQueryLogReplayedPg,
-                                                          queryReplayableQueryLogs )
-import           Haskbike.Database.Tables.QueryLogs     ( QueryLog, queryLogEndpoint, queryLogErrJson, queryLogId )
+                                                          queryReplayableQueryLogsPage )
+import           Haskbike.Database.Tables.QueryLogs     ( QueryLog, queryLogEndpoint, queryLogErrJson, queryLogId,
+                                                          queryLogTime )
 import           Haskbike.Effects.Database              ( Database, withPostgresTransaction )
 import           Haskbike.Effects.Log                   ( Log, logError, logException, logInfo, logWarning )
 
@@ -161,6 +165,38 @@ consideredFailed :: ReplaySummary
 consideredFailed =
   ReplaySummary { rsConsidered = 1, rsReplayed = 0, rsRows = 0, rsUndecodable = 0, rsUnsupported = 0, rsFailed = 1 }
 
+-- | Default keyset page size for 'dispatchReplay' so large error_json payloads stay bounded in RAM.
+defaultReplayPageSize :: Integer
+defaultReplayPageSize = 50
+
+-- | Replay every pending failed query matching the options in bounded keyset pages, returning
+-- the aggregate 'ReplaySummary'.
+replayBatch :: (Database :> es, Log :> es, IOE :> es)
+            => Integer -> ReplayOptions -> Eff es ReplaySummary
+replayBatch pageSize options = go Nothing (optReplayLimit options) mempty
+  where
+    go _ (Just remaining) acc | remaining <= 0 = pure acc
+    go cursor remaining acc = do
+      let fetchSize = maybe pageSize (min pageSize) remaining
+      batch <- queryReplayableQueryLogsPage
+        (optReplayEndpoint options) (optReplaySince options) (optReplayUntil options)
+        (optReplayId options) cursor fetchSize
+      case NE.nonEmpty batch of
+        Nothing -> pure acc
+        Just ne -> do
+          acc' <- foldM (\s ql -> (s <>) <$> replayQueryLog (optReplayDryRun options) ql) acc batch
+          let lastRow    = NE.last ne
+              nextCursor = Just (lastRow ^. queryLogTime, unSerial (lastRow ^. queryLogId))
+              nextRem    = (\r -> r - toInteger (length batch)) <$> remaining
+          logInfo $ "Replay progress: considered=" <> T.pack (show (rsConsidered acc'))
+                  <> " replayed="    <> T.pack (show (rsReplayed acc'))
+                  <> " rows="        <> T.pack (show (rsRows acc'))
+                  <> " undecodable=" <> T.pack (show (rsUndecodable acc'))
+                  <> " failed="      <> T.pack (show (rsFailed acc'))
+          if toInteger (length batch) < fetchSize
+            then pure acc'
+            else go nextCursor nextRem acc'
+
 -- | Replay every pending failed query matching the options, then print a summary.
 --
 -- A @--limit@ below 1 exits non-zero so scripts don't mistake a rejected argument for a clean run.
@@ -172,16 +208,10 @@ dispatchReplay options
       logError $ "Replay: --limit must be at least 1, got " <> T.pack (show limitValue)
       liftIO exitFailure
   | otherwise = do
-      candidates <- queryReplayableQueryLogs
-        (optReplayEndpoint options) (optReplaySince options) (optReplayUntil options)
-        (optReplayId options) (optReplayLimit options)
-      logInfo $ "Replay: " <> T.pack (show (length candidates)) <> " query log(s) pending replay."
-      when (isJust (optReplayId options) && null candidates) $
+      summary <- replayBatch defaultReplayPageSize options
+      when (isJust (optReplayId options) && rsConsidered summary == 0) $
         logWarning "Replay: --id matched no pending query log."
-      summary <- foldM accumulate mempty candidates
       liftIO $ cliOut (formatReplaySummary (optReplayDryRun options) summary)
-  where
-    accumulate accumulated queryLog = (accumulated <>) <$> replayQueryLog (optReplayDryRun options) queryLog
 
 {- | Render a 'ReplaySummary' for 'cliOut'. The header is labelled "(dry run)" when the summary
 came from a dry run, so an operator never mistakes its "Replayed" count for rows actually written.

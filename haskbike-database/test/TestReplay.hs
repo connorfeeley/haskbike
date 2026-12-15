@@ -84,11 +84,27 @@ unit_insertStationInformationHistoric = withTempDbM Silent setupTestDatabase $ d
   liftIO $ assertEqual "repeating the historic insert inserts no rows via the newer path"   [] insertedNewer
   liftIO $ assertEqual "repeating the historic insert inserts no rows via the history path" [] insertedOlder
 
+  -- 5. An unchanged historic payload at a later timestamp between earlierTime and laterTime is skipped.
+  (unchangedNewer, unchangedOlder) <- insertStationInformationHistoric [(midTime, testInfo 10)]
+  liftIO $ assertEqual "unchanged historic payload inserts nothing via newer path"   [] unchangedNewer
+  liftIO $ assertEqual "unchanged historic payload inserts nothing via history path" [] unchangedOlder
+
+  -- 6. A changed historic payload at midTime IS inserted as inactive history without demoting active.
+  (changedNewer, changedOlder) <- insertStationInformationHistoric [(midTime, testInfo 15)]
+  liftIO $ assertEqual "changed historic payload inserts nothing via newer path" [] changedNewer
+  liftIO $ assertEqual "changed historic payload inserts 1 history row"          1 (length changedOlder)
+
+  rowsAfterChanged <- queryStationInformationByIds [fromIntegral replayInfoStationId]
+  liftIO $ assertEqual "four rows exist after changed historic insert" 4 (length rowsAfterChanged)
+  liftIO $ assertEqual "midTime row is inactive history" (Just False) (activeAt midTime rowsAfterChanged)
+  liftIO $ assertEqual "even-later row is still active"  (Just True)  (activeAt evenLaterTime rowsAfterChanged)
+
   where
     replayInfoStationId :: Int32
     replayInfoStationId = 9101
 
     earlierTime   = UTCTime (fromGregorian 2024 02 01) (timeOfDayToTime midday)
+    midTime       = UTCTime (fromGregorian 2024 02 01) (timeOfDayToTime (TimeOfDay 18 0 0))
     laterTime     = UTCTime (fromGregorian 2024 02 02) (timeOfDayToTime midday)
     evenLaterTime = UTCTime (fromGregorian 2024 02 03) (timeOfDayToTime midday)
 
@@ -226,6 +242,16 @@ unit_queryReplayableQueryLogs = withTempDbM Silent setupTestDatabase $ do
   -- limit narrows to the oldest row.
   pendingLimited <- queryReplayableQueryLogs Nothing Nothing Nothing Nothing (Just 1)
   liftIO $ assertEqual "limit narrows to the oldest row" [t1] (map _queryLogTime pendingLimited)
+
+  -- Keyset pagination steps through rows in (time, id) order without repeating.
+  page1 <- queryReplayableQueryLogsPage Nothing Nothing Nothing Nothing Nothing 1
+  liftIO $ assertEqual "first page has t1" [t1] (map _queryLogTime page1)
+  let cursor1 = Just (t1, unSerial (_queryLogId rowAtT1))
+  page2 <- queryReplayableQueryLogsPage Nothing Nothing Nothing Nothing cursor1 1
+  liftIO $ assertEqual "second page has t2" [t2] (map _queryLogTime page2)
+  let cursor2 = Just (t2, unSerial (_queryLogId rowAtT2))
+  page3 <- queryReplayableQueryLogsPage Nothing Nothing Nothing Nothing cursor2 1
+  liftIO $ assertEqual "third page is empty" [] (map _queryLogTime page3)
 
   -- Marking t1 replayed removes it from the pending set; t2 remains.
   void $ withPostgres (markQueryLogReplayedPg (_queryLogId rowAtT1) markedAt)
