@@ -17,21 +17,20 @@ module Haskbike.Database.Operations.Dockings
 
 
 import           Control.Lens                                hiding ( reuse, (.=), (<.) )
-import           Control.Monad.Catch                         ( MonadCatch, MonadThrow )
 
 import           Data.Int                                    ( Int32 )
 
-import           Database.Beam
+import           Database.Beam                               hiding ( Database )
+
+import           Effectful
 
 import           Haskbike.API.VehicleType
-import           Haskbike.AppEnv
 import           Haskbike.Database.BikeShare
 import           Haskbike.Database.EventCounts
 import           Haskbike.Database.StatusVariationQuery
 import           Haskbike.Database.Tables.StationInformation
 import           Haskbike.Database.Tables.StationStatus
-
-import           UnliftIO                                    ( MonadUnliftIO )
+import           Haskbike.Effects.Database                   ( Database, withPostgres )
 
 
 -- | Query the number of dockings and undockings for a station.
@@ -45,8 +44,8 @@ import           UnliftIO                                    ( MonadUnliftIO )
 -- small partitions this query produces. Ordering leads with @reported@,
 -- not @id@: @id@ is a serial and is not chronological once rows are
 -- replayed.
-queryDockingEventsCount :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m)
-                        => StatusVariationQuery -> m [DockingEventsCount]
+queryDockingEventsCount :: Database :> es
+                        => StatusVariationQuery -> Eff es [DockingEventsCount]
 queryDockingEventsCount variation =  do
   counts <- queryDockingEventsCountExpr' variation
 
@@ -78,12 +77,12 @@ queryDockingEventsCount variation =  do
 -- The result is shaped as a 3-tuple to stay within beam's 8-tuple Beamable limit:
 --   (StationInformation, (Boost, Iconic, EFit, EFitG5), (CHLOE, Cosmo, Astro, Metro))
 -- where each per-type slot is itself an (undocking, docking) pair.
-queryDockingEventsCountExpr' :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m)
+queryDockingEventsCountExpr' :: Database :> es
                              => StatusVariationQuery
-                             -> m [( StationInformation
-                                   , ((Int32, Int32), (Int32, Int32), (Int32, Int32), (Int32, Int32))
-                                   , ((Int32, Int32), (Int32, Int32), (Int32, Int32), (Int32, Int32))
-                                   )]
+                             -> Eff es [( StationInformation
+                                        , ((Int32, Int32), (Int32, Int32), (Int32, Int32), (Int32, Int32))
+                                        , ((Int32, Int32), (Int32, Int32), (Int32, Int32), (Int32, Int32))
+                                        )]
 queryDockingEventsCountExpr' variation = withPostgres $ runSelectReturningList $ selectWith $ do
   cte <- selecting $ do
     let statusForStation = filter_ (filterFor_ variation)
@@ -175,9 +174,9 @@ queryDockingEventsCountExpr' variation = withPostgres $ runSelectReturningList $
 --
 -- Returns 7-tuple per row: (StationInformation, totalDisabledChange, dEFit, dEFitG5, dCosmo, dAstro, dMetro).
 -- CHLOE is mechanical and not tracked here. Boost is treated as mechanical for charging purposes (matches existing API behaviour).
-queryChargingEventsCount :: (HasEnv env m, MonadIO m, MonadCatch m)
+queryChargingEventsCount :: Database :> es
                          => StatusVariationQuery
-                         -> m [(StationInformation, Int32, Int32, Int32, Int32, Int32, Int32)]
+                         -> Eff es [(StationInformation, Int32, Int32, Int32, Int32, Int32, Int32)]
 queryChargingEventsCount variation = withPostgres $ runSelectReturningList $ selectWith $ do
   stationInfo <- selecting $ all_ (bikeshareDb ^. bikeshareStationInformation)
   -- Lag expression
