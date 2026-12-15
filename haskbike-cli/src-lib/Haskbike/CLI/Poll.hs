@@ -7,22 +7,23 @@ module Haskbike.CLI.Poll
      , pollClient
      ) where
 
-import           Colog                             ( logError, logInfo, logWarning )
-
 import           Control.Exception                 ( throw )
 import           Control.Monad                     ( forever, void )
-import           Control.Monad.Catch               ( MonadCatch, MonadThrow )
 
 import qualified Data.Text                         as T
+
+import           Effectful
 
 import           Haskbike.API.APIEntity
 import qualified Haskbike.API.Client               as C
 import           Haskbike.API.ResponseWrapper
-import           Haskbike.AppEnv
 import           Haskbike.CLI.Options              ( PollOptions (..), PopulateStatusChangesOpt (..) )
 import           Haskbike.Database.BikeShare       ( bikeshareStationStatusChanges )
 import           Haskbike.Database.EndpointQueried
 import           Haskbike.Database.Operations      ( populateChangedStationStatusTable, queryRowCount )
+import           Haskbike.Effects.Database         ( Database, withPostgres )
+import           Haskbike.Effects.GbfsClient       ( GbfsClient )
+import           Haskbike.Effects.Log              ( Log, logError, logInfo, logWarning )
 
 import           Prelude                           hiding ( log )
 
@@ -30,25 +31,25 @@ import           Servant.Client                    ( ClientM )
 
 import           TextShow                          ( showt )
 
-import           UnliftIO
+import           UnliftIO                          ( Async, async, catch, newTBQueueIO, newTVarIO, waitAnyCancel )
 
 
 -- | Dispatch CLI arguments to the poller.
-dispatchPoll :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m)
+dispatchPoll :: (Database :> es, GbfsClient :> es, Log :> es, IOE :> es)
              => PollOptions
-             -> m ()
+             -> Eff es ()
 dispatchPoll opts = pollClient opts `catch` handlePollException
 
 
 -- | Handle a polling exception.
-handlePollException :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m)
+handlePollException :: Log :> es
                     => PollException
-                    -> m ()
+                    -> Eff es ()
 handlePollException e = logError ("Poll exception: " <> (T.pack . show) e) >> throw e
 
 
-makePollThreadPair :: (HasEnv env m, APIPersistable apiType dbType, MonadUnliftIO m, MonadCatch m)
-                   => EndpointQueried -> ClientM (ResponseWrapper apiType) -> m (Async a1, Async a2)
+makePollThreadPair :: (APIPersistable apiType dbType, Database :> es, GbfsClient :> es, Log :> es, IOE :> es)
+                   => EndpointQueried -> ClientM (ResponseWrapper apiType) -> Eff es (Async a1, Async a2)
 makePollThreadPair endpoint endpointFn = do
   lastUpdated  <- liftIO (newTVarIO 0)
   queue        <- liftIO (newTBQueueIO queueDepth)
@@ -61,8 +62,8 @@ makePollThreadPair endpoint endpointFn = do
     secondsInHour = 3600
     averagePollSeconds = 30
 
-pollClient :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m)
-           => PollOptions -> m ()
+pollClient :: (Database :> es, GbfsClient :> es, Log :> es, IOE :> es)
+           => PollOptions -> Eff es ()
 pollClient pollOptions = do
   -- Populate status changes table if switch was enabled.
   void (populateStatusChanges (optPollPopulateStatusChanges pollOptions))
@@ -86,8 +87,8 @@ pollClient pollOptions = do
   pure ()
 
 -- | Populate the station status changes table from the content of the station status table.
-populateStatusChanges :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m)
-                      => PopulateStatusChangesOpt -> m Int
+populateStatusChanges :: (Database :> es, Log :> es)
+                      => PopulateStatusChangesOpt -> Eff es Int
 populateStatusChanges AlwaysPopulate = doPopulateStatusChanges
 populateStatusChanges NeverPopulate  = pure 0
 populateStatusChanges AutoPopulate   = do
@@ -103,8 +104,8 @@ populateStatusChanges AutoPopulate   = do
     logRowsMessage 0    = "Station status changes table is empty."
     logRowsMessage rows = "Station status changes table has " <> showt rows <> " rows; not populating table."
 
-doPopulateStatusChanges :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m)
-                        => m Int
+doPopulateStatusChanges :: (Database :> es, Log :> es)
+                        => Eff es Int
 doPopulateStatusChanges = do
   logWarning "Populating station status changes table from station status table."
   statusChanges <- withPostgres populateChangedStationStatusTable
