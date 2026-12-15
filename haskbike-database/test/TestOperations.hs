@@ -65,8 +65,11 @@ unit_queryFieldIntegrals = withTempDbM Silent (setupTestDatabase >> initDBWithEx
                        , intStatusSecEfitG5Available = 179423
                        , intStatusSecChloeAvailable  = 0
                        , intStatusSecCosmoAvailable  = 0
-                       , intStatusSecAstroAvailable  = 0
-                       , intStatusSecMetroAvailable  = 0
+                       , intStatusSecAstroAvailable          = 0
+                       , intStatusSecMetroAvailable          = 0
+                       , intStatusSecMetroBaseAvailable      = 0
+                       , intStatusSecMetroConnectedAvailable = 0
+                       , intStatusSecTrailerAvailable        = 0
                        }
 
   integrals <- queryIntegratedStatus variation
@@ -95,16 +98,21 @@ unit_queryStatusFactors = withTempDbM Silent (setupTestDatabase >> initDBWithExp
                      , statusFactorEfitG5Available = 0.18224506482887512
                      , statusFactorChloeAvailable  = 0.0
                      , statusFactorCosmoAvailable  = 0.0
-                     , statusFactorAstroAvailable  = 0.0
-                     , statusFactorMetroAvailable  = 0.0
-                     , statusFactorNormalizedBoostAvailable  = 0.0
-                     , statusFactorNormalizedIconicAvailable = 0.2103039173366428
-                     , statusFactorNormalizedEfitAvailable   = 0.18461662979549995
-                     , statusFactorNormalizedEfitG5Available = 0.6050794528678574
-                     , statusFactorNormalizedChloeAvailable  = 0.0
-                     , statusFactorNormalizedCosmoAvailable  = 0.0
-                     , statusFactorNormalizedAstroAvailable  = 0.0
-                     , statusFactorNormalizedMetroAvailable  = 0.0
+                     , statusFactorAstroAvailable                   = 0.0
+                     , statusFactorMetroAvailable                   = 0.0
+                     , statusFactorMetroBaseAvailable               = 0.0
+                     , statusFactorMetroConnectedAvailable          = 0.0
+                     , statusFactorTrailerAvailable                 = 0.0
+                     , statusFactorNormalizedBoostAvailable         = 0.0
+                     , statusFactorNormalizedIconicAvailable        = 0.2103039173366428
+                     , statusFactorNormalizedEfitAvailable          = 0.18461662979549995
+                     , statusFactorNormalizedEfitG5Available        = 0.6050794528678574
+                     , statusFactorNormalizedChloeAvailable         = 0.0
+                     , statusFactorNormalizedCosmoAvailable         = 0.0
+                     , statusFactorNormalizedAstroAvailable         = 0.0
+                     , statusFactorNormalizedMetroAvailable         = 0.0
+                     , statusFactorNormalizedMetroBaseAvailable     = 0.0
+                     , statusFactorNormalizedMetroConnectedAvailable = 0.0
                      }
 
   integrals <- queryStatusFactors variation

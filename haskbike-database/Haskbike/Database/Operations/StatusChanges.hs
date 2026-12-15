@@ -47,7 +47,10 @@ insertChangedStationStatusGeneric maxRowNumber = do
           , ( pBikesAvail, pBikesDisab, pDocksAvail, pDocksDisab )
           , ( pIsChargingStation, pStatus, pIsInstalled, pIsRenting, pIsReturning )
           , ( pVehicleDocksAvailable
-            , (pBoost, pIconic, pEfit, pEfitG5, pChloe, pCosmo, pAstro, pMetro)
+            , ( (pBoost, pIconic, pEfit, pEfitG5)
+              , (pChloe, pCosmo, pAstro, pMetro)
+              , (pMetroBase, pMetroConnected, pTrailer)
+              )
             )
           ) <-
           withWindow_ (\row ->
@@ -70,14 +73,20 @@ insertChangedStationStatusGeneric maxRowNumber = do
                        -- Traffic is null - don't compare!
                      )
                      , ( lead_ (row ^. statusVehicleDocksAvailable) (val_ (1 :: Integer)) `over_` w
-                       , ( lead_ (row ^. vehicleTypesAvailableBoost ) (val_ (1 :: Integer)) `over_` w
-                         , lead_ (row ^. vehicleTypesAvailableIconic) (val_ (1 :: Integer)) `over_` w
-                         , lead_ (row ^. vehicleTypesAvailableEfit  ) (val_ (1 :: Integer)) `over_` w
-                         , lead_ (row ^. vehicleTypesAvailableEfitG5) (val_ (1 :: Integer)) `over_` w
-                         , lead_ (row ^. vehicleTypesAvailableChloe ) (val_ (1 :: Integer)) `over_` w
-                         , lead_ (row ^. vehicleTypesAvailableCosmo ) (val_ (1 :: Integer)) `over_` w
-                         , lead_ (row ^. vehicleTypesAvailableAstro ) (val_ (1 :: Integer)) `over_` w
-                         , lead_ (row ^. vehicleTypesAvailableMetro ) (val_ (1 :: Integer)) `over_` w
+                       , ( ( lead_ (row ^. vehicleTypesAvailableBoost         ) (val_ (1 :: Integer)) `over_` w
+                           , lead_ (row ^. vehicleTypesAvailableIconic        ) (val_ (1 :: Integer)) `over_` w
+                           , lead_ (row ^. vehicleTypesAvailableEfit          ) (val_ (1 :: Integer)) `over_` w
+                           , lead_ (row ^. vehicleTypesAvailableEfitG5        ) (val_ (1 :: Integer)) `over_` w
+                           )
+                         , ( lead_ (row ^. vehicleTypesAvailableChloe         ) (val_ (1 :: Integer)) `over_` w
+                           , lead_ (row ^. vehicleTypesAvailableCosmo         ) (val_ (1 :: Integer)) `over_` w
+                           , lead_ (row ^. vehicleTypesAvailableAstro         ) (val_ (1 :: Integer)) `over_` w
+                           , lead_ (row ^. vehicleTypesAvailableMetro         ) (val_ (1 :: Integer)) `over_` w
+                           )
+                         , ( lead_ (row ^. vehicleTypesAvailableMetroBase     ) (val_ (1 :: Integer)) `over_` w
+                           , lead_ (row ^. vehicleTypesAvailableMetroConnected) (val_ (1 :: Integer)) `over_` w
+                           , lead_ (row ^. vehicleTypesAvailableTrailer       ) (val_ (1 :: Integer)) `over_` w
+                           )
                          )
                        )
                      )
@@ -97,15 +106,18 @@ insertChangedStationStatusGeneric maxRowNumber = do
                      (row ^. statusIsReturning           ) /=?. pIsReturning
                       -- Traffic is null - don't compare!
                     ) ||?.
-                    ((row ^. statusVehicleDocksAvailable ) /=?. pVehicleDocksAvailable ||?.
-                     (row ^. vehicleTypesAvailableBoost  ) /=?. pBoost                 ||?.
-                     (row ^. vehicleTypesAvailableIconic ) /=?. pIconic                ||?.
-                     (row ^. vehicleTypesAvailableEfit   ) /=?. pEfit                  ||?.
-                     (row ^. vehicleTypesAvailableEfitG5 ) /=?. pEfitG5                ||?.
-                     (row ^. vehicleTypesAvailableChloe  ) /=?. pChloe                 ||?.
-                     (row ^. vehicleTypesAvailableCosmo  ) /=?. pCosmo                 ||?.
-                     (row ^. vehicleTypesAvailableAstro  ) /=?. pAstro                 ||?.
-                     (row ^. vehicleTypesAvailableMetro  ) /=?. pMetro
+                    ((row ^. statusVehicleDocksAvailable          ) /=?. pVehicleDocksAvailable ||?.
+                     (row ^. vehicleTypesAvailableBoost           ) /=?. pBoost                 ||?.
+                     (row ^. vehicleTypesAvailableIconic          ) /=?. pIconic                ||?.
+                     (row ^. vehicleTypesAvailableEfit            ) /=?. pEfit                  ||?.
+                     (row ^. vehicleTypesAvailableEfitG5          ) /=?. pEfitG5                ||?.
+                     (row ^. vehicleTypesAvailableChloe           ) /=?. pChloe                 ||?.
+                     (row ^. vehicleTypesAvailableCosmo           ) /=?. pCosmo                 ||?.
+                     (row ^. vehicleTypesAvailableAstro           ) /=?. pAstro                 ||?.
+                     (row ^. vehicleTypesAvailableMetro           ) /=?. pMetro                 ||?.
+                     (row ^. vehicleTypesAvailableMetroBase       ) /=?. pMetroBase             ||?.
+                     (row ^. vehicleTypesAvailableMetroConnected  ) /=?. pMetroConnected        ||?.
+                     (row ^. vehicleTypesAvailableTrailer         ) /=?. pTrailer
                     )
                   ))
         pure row

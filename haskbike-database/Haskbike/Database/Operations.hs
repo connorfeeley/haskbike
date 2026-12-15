@@ -466,39 +466,28 @@ queryTableSize tableName = do
     [Only size] -> size
     _           -> Nothing
 
--- | Per-row return for 'querySystemStatusAtRange'. The trailing 8-tuple carries per-vehicle-type
--- sums in the order (Boost, Iconic, EFit, EFitG5, CHLOE, Cosmo, Astro, Metro).
+-- | Per-row return for 'querySystemStatusAtRange'. The trailing 'VehicleTypeCounts' carries
+-- per-vehicle-type sums across all 11 vehicle types.
 querySystemStatusAtRange :: Database :> es
                          => UTCTime -> UTCTime -> Integer
                          -> Eff es [( UTCTime
                                     , Integer, Integer, Integer, Integer
-                                    , (Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer)
+                                    , VehicleTypeCounts
                                     )]
 querySystemStatusAtRange earliestTime latestTime intervalMins = do
-  -- Execute query expression, returning 'Just (tup)' if one row was returned; otherwise 'Nothing'.
   statusAtTime <-
     withPostgres $ runSelectReturningList $ selectWith $
     querySystemStatusAtRangeExpr earliestTime latestTime intervalMins
 
   (pure . map statusFieldsToInt) statusAtTime
   where
-    -- Convert fields from 'Int32' to 'Integer'.
-    statusFieldsToInt statusAtTime =
-      let bikeTypes = statusAtTime ^. _6 in
-      ( statusAtTime ^. _1
-      , fromIntegral (statusAtTime ^. _2)
-      , fromIntegral (statusAtTime ^. _3)
-      , fromIntegral (statusAtTime ^. _4)
-      , fromIntegral (statusAtTime ^. _5)
-      , ( fromIntegral (bikeTypes ^. _1)
-        , fromIntegral (bikeTypes ^. _2)
-        , fromIntegral (bikeTypes ^. _3)
-        , fromIntegral (bikeTypes ^. _4)
-        , fromIntegral (bikeTypes ^. _5)
-        , fromIntegral (bikeTypes ^. _6)
-        , fromIntegral (bikeTypes ^. _7)
-        , fromIntegral (bikeTypes ^. _8)
-        )
+    statusFieldsToInt (t, ba, bd, da, dd, ((b, i, e, eg), (ch, co, a, m), (mb, mc, tr))) =
+      ( t
+      , fromIntegral ba
+      , fromIntegral bd
+      , fromIntegral da
+      , fromIntegral dd
+      , VehicleTypeMixin b i e eg ch co a m mb mc tr
       )
 
 -- | Insert system information into the database.

@@ -8,29 +8,30 @@ module Haskbike.Server.Data.StationStatusVisualization
      , generateJsonDataSourceIntegral
      ) where
 
-import           Control.Lens                           hiding ( (.=) )
+import           Control.Lens                                hiding ( (.=) )
 
 import           Data.Aeson
-import qualified Data.Text                              as T
+import qualified Data.Text                                   as T
 import           Data.Time
 import           Data.Time.Extras
 
 import           Effectful
-import           Effectful.Reader.Static                ( Reader, ask, asks )
+import           Effectful.Reader.Static                     ( Reader, ask, asks )
 
-import           GHC.Generics                           ( Generic )
+import           GHC.Generics                                ( Generic )
 
 import           Haskbike.Database.Expressions
 import           Haskbike.Database.Operations.Factors
 import           Haskbike.Database.StatusVariationQuery
+import           Haskbike.Database.Tables.StationInformation ( PrimaryKey (..) )
 import           Haskbike.Database.Tables.StationStatus
-import           Haskbike.Effects.Database              ( Database )
-import           Haskbike.Effects.Log                   ( Log, logDebug )
+import           Haskbike.Effects.Database                   ( Database )
+import           Haskbike.Effects.Log                        ( Log, logDebug )
 import           Haskbike.Server.StatusDataParams
-import           Haskbike.ServerConfig                  ( ServerConfig (..) )
+import           Haskbike.ServerConfig                       ( ServerConfig (..) )
 import           Haskbike.TimeInterval
 
-import           TextShow                               ( showt )
+import           TextShow                                    ( showt )
 
 
 -- | Type representing a the visualization data for a BikeShare station's status.
@@ -122,8 +123,6 @@ generateJsonDataSource Nothing startTime endTime = do
   (pure . map toVisualization) statusAtRange
   where
     toVisualization st =
-      -- Convert fields from 'Int32' to 'Int'.
-      -- The 6th element of the tuple packs (Boost, Iconic, EFit, EFitG5, CHLOE, Cosmo, Astro, Metro).
       let bikeTypes = st ^. _6
       in StationStatusVisualization
             { _statusVisStationId       = Nothing
@@ -133,14 +132,14 @@ generateJsonDataSource Nothing startTime endTime = do
             , _statusVisBikesDisabled   = st ^. _3 & fromIntegral
             , _statusVisDocksAvailable  = st ^. _4 & fromIntegral
             , _statusVisDocksDisabled   = st ^. _5 & fromIntegral
-            , _statusVisAvailableBoost  = bikeTypes ^. _1 & fromIntegral
-            , _statusVisAvailableIconic = bikeTypes ^. _2 & fromIntegral
-            , _statusVisAvailableEfit   = bikeTypes ^. _3 & fromIntegral
-            , _statusVisAvailableEfitG5 = bikeTypes ^. _4 & fromIntegral
-            , _statusVisAvailableChloe  = bikeTypes ^. _5 & fromIntegral
-            , _statusVisAvailableCosmo  = bikeTypes ^. _6 & fromIntegral
-            , _statusVisAvailableAstro  = bikeTypes ^. _7 & fromIntegral
-            , _statusVisAvailableMetro  = bikeTypes ^. _8 & fromIntegral
+            , _statusVisAvailableBoost  = fromIntegral (_availableBoost  bikeTypes)
+            , _statusVisAvailableIconic = fromIntegral (_availableIconic bikeTypes)
+            , _statusVisAvailableEfit   = fromIntegral (_availableEfit   bikeTypes)
+            , _statusVisAvailableEfitG5 = fromIntegral (_availableEfitG5 bikeTypes)
+            , _statusVisAvailableChloe  = fromIntegral (_availableChloe  bikeTypes)
+            , _statusVisAvailableCosmo  = fromIntegral (_availableCosmo  bikeTypes)
+            , _statusVisAvailableAstro  = fromIntegral (_availableAstro  bikeTypes)
+            , _statusVisAvailableMetro  = fromIntegral (_availableMetro  bikeTypes)
             }
 
 

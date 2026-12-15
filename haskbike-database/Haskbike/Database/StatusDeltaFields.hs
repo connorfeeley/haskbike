@@ -30,8 +30,11 @@ data StatusDeltaFields where
     , statusDeltaVehicleTypesAvailableEfitG5 :: Int
     , statusDeltaVehicleTypesAvailableChloe  :: Int
     , statusDeltaVehicleTypesAvailableCosmo  :: Int
-    , statusDeltaVehicleTypesAvailableAstro  :: Int
-    , statusDeltaVehicleTypesAvailableMetro  :: Int
+    , statusDeltaVehicleTypesAvailableAstro          :: Int
+    , statusDeltaVehicleTypesAvailableMetro          :: Int
+    , statusDeltaVehicleTypesAvailableMetroBase      :: Int
+    , statusDeltaVehicleTypesAvailableMetroConnected :: Int
+    , statusDeltaVehicleTypesAvailableTrailer        :: Int
     } -> StatusDeltaFields
     deriving (Eq, Show)
 
@@ -50,8 +53,11 @@ calculateDelta a b = StatusDeltaFields
   , statusDeltaVehicleTypesAvailableEfitG5 = (lookupCount EFitG5 . vta) b - (lookupCount EFitG5 . vta) a
   , statusDeltaVehicleTypesAvailableChloe  = (lookupCount CHLOE  . vta) b - (lookupCount CHLOE  . vta) a
   , statusDeltaVehicleTypesAvailableCosmo  = (lookupCount Cosmo  . vta) b - (lookupCount Cosmo  . vta) a
-  , statusDeltaVehicleTypesAvailableAstro  = (lookupCount Astro  . vta) b - (lookupCount Astro  . vta) a
-  , statusDeltaVehicleTypesAvailableMetro  = (lookupCount Metro  . vta) b - (lookupCount Metro  . vta) a
+  , statusDeltaVehicleTypesAvailableAstro          = (lookupCount Astro          . vta) b - (lookupCount Astro          . vta) a
+  , statusDeltaVehicleTypesAvailableMetro          = (lookupCount Metro          . vta) b - (lookupCount Metro          . vta) a
+  , statusDeltaVehicleTypesAvailableMetroBase      = (lookupCount MetroBase      . vta) b - (lookupCount MetroBase      . vta) a
+  , statusDeltaVehicleTypesAvailableMetroConnected = (lookupCount MetroConnected . vta) b - (lookupCount MetroConnected . vta) a
+  , statusDeltaVehicleTypesAvailableTrailer        = (lookupCount Trailer        . vta) b - (lookupCount Trailer        . vta) a
   }
   where
     vta = _statusVehicleTypesAvailable

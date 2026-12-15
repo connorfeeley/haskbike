@@ -117,6 +117,7 @@ library
                     , Haskbike.Database.Tables.StationLookup
                     , Haskbike.Database.Tables.StationStatus
                     , Haskbike.Database.Tables.SystemInformation
+                    , Haskbike.Database.Schema.V006.Migrations
                     , Haskbike.Database.Tables.StationOccupancy
 
                     , Haskbike.Database.Test.Utils
@@ -144,8 +145,12 @@ library
                     , Haskbike.Database.Schema.V004.StationOccupancy
                     , Haskbike.Database.Schema.V005.Migrations
                     , Haskbike.Database.Schema.V006.BikeShare
-                    , Haskbike.Database.Schema.V006.Migrations
                     , Haskbike.Database.Schema.V006.QueryLogs
+                    , Haskbike.Database.Schema.V007.BikeShare
+                    , Haskbike.Database.Schema.V007.Migrations
+                    , Haskbike.Database.Schema.V007.StationLookup
+                    , Haskbike.Database.Schema.V007.StationStatus
+                    , Haskbike.Database.Schema.V007.VehicleTypeMixin
 
 
     -- LANGUAGE extensions used by modules in this package.
@@ -237,6 +242,7 @@ test-suite haskbike-database-test
                     , containers
                     , effectful
                     , lens
+                    , postgresql-simple
                     , time
                     , unliftio
 

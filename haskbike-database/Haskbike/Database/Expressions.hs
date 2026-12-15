@@ -251,10 +251,14 @@ querySystemStatusAtRangeQ :: Database :> es
                           => UTCTime -> UTCTime -> Integer
                           -> Eff es [( UTCTime
                                      , Int32, Int32, Int32, Int32
-                                     , (Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32)
+                                     , VehicleTypeCounts
                                      )]
-querySystemStatusAtRangeQ start end increment = withPostgres . runSelectReturningList . selectWith $
-    querySystemStatusAtRangeExpr start end increment
+querySystemStatusAtRangeQ start end increment =
+  map unpackRow <$> (withPostgres . runSelectReturningList . selectWith $
+    querySystemStatusAtRangeExpr start end increment)
+  where
+    unpackRow (t, ba, bd, da, dd, ((b, i, e, eg), (ch, co, a, m), (mb, mc, tr))) =
+      (t, ba, bd, da, dd, VehicleTypeMixin b i e eg ch co a m mb mc tr)
 
 {- Expression to query aggregate information from the latest statuses not later than a given time for each station.
 
@@ -277,14 +281,20 @@ querySystemStatusAtRangeExpr :: UTCTime -> UTCTime -> Integer -> With Postgres B
                      QGenExpr QValueContext Postgres s Int32,
                      QGenExpr QValueContext Postgres s Int32,
                      QGenExpr QValueContext Postgres s Int32,
-                     ( QGenExpr QValueContext Postgres s Int32
-                     , QGenExpr QValueContext Postgres s Int32
-                     , QGenExpr QValueContext Postgres s Int32
-                     , QGenExpr QValueContext Postgres s Int32
-                     , QGenExpr QValueContext Postgres s Int32
-                     , QGenExpr QValueContext Postgres s Int32
-                     , QGenExpr QValueContext Postgres s Int32
-                     , QGenExpr QValueContext Postgres s Int32
+                     ( ( QGenExpr QValueContext Postgres s Int32
+                       , QGenExpr QValueContext Postgres s Int32
+                       , QGenExpr QValueContext Postgres s Int32
+                       , QGenExpr QValueContext Postgres s Int32
+                       )
+                     , ( QGenExpr QValueContext Postgres s Int32
+                       , QGenExpr QValueContext Postgres s Int32
+                       , QGenExpr QValueContext Postgres s Int32
+                       , QGenExpr QValueContext Postgres s Int32
+                       )
+                     , ( QGenExpr QValueContext Postgres s Int32
+                       , QGenExpr QValueContext Postgres s Int32
+                       , QGenExpr QValueContext Postgres s Int32
+                       )
                      )))
 querySystemStatusAtRangeExpr earliestTime latestTime interval = do
   timeIntervals <- selecting $
@@ -296,14 +306,20 @@ querySystemStatusAtRangeExpr earliestTime latestTime interval = do
                                 , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. statusNumBikesDisabled )))
                                 , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. statusNumDocksAvailable)))
                                 , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. statusNumDocksDisabled )))
-                                , ( as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableBoost )))
-                                  , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableIconic)))
-                                  , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableEfit  )))
-                                  , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableEfitG5)))
-                                  , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableChloe )))
-                                  , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableCosmo )))
-                                  , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableAstro )))
-                                  , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableMetro )))
+                                , ( ( as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableBoost         )))
+                                    , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableIconic        )))
+                                    , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableEfit          )))
+                                    , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableEfitG5        )))
+                                    )
+                                  , ( as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableChloe         )))
+                                    , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableCosmo         )))
+                                    , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableAstro         )))
+                                    , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableMetro         )))
+                                    )
+                                  , ( as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableMetroBase     )))
+                                    , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableMetroConnected)))
+                                    , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableTrailer       )))
+                                    )
                                   )
                                 ) ) $ do
     intervals' <- reuse timeIntervals
@@ -349,14 +365,20 @@ integrateColumns :: be ~ Postgres
                           , QGenExpr QValueContext be s Int32 -- ^ Integral of number of docks available (sum of (time delta * docks available) over rows)
                           , QGenExpr QValueContext be s Int32 -- ^ Integral of number of docks disabled  (sum of (time delta * docks disabled)  over rows)
                         )
-                        , ( QGenExpr QValueContext be s Int32 -- ^ Integral of Boost  bikes available
-                          , QGenExpr QValueContext be s Int32 -- ^ Integral of Iconic bikes available
-                          , QGenExpr QValueContext be s Int32 -- ^ Integral of E-Fit  bikes available
-                          , QGenExpr QValueContext be s Int32 -- ^ Integral of E-Fit G5 bikes available
-                          , QGenExpr QValueContext be s Int32 -- ^ Integral of CHLOE bikes available
-                          , QGenExpr QValueContext be s Int32 -- ^ Integral of Cosmo bikes available
-                          , QGenExpr QValueContext be s Int32 -- ^ Integral of Astro bikes available
-                          , QGenExpr QValueContext be s Int32 -- ^ Integral of Metro bikes available
+                        , ( ( QGenExpr QValueContext be s Int32
+                            , QGenExpr QValueContext be s Int32
+                            , QGenExpr QValueContext be s Int32
+                            , QGenExpr QValueContext be s Int32
+                            )
+                          , ( QGenExpr QValueContext be s Int32
+                            , QGenExpr QValueContext be s Int32
+                            , QGenExpr QValueContext be s Int32
+                            , QGenExpr QValueContext be s Int32
+                            )
+                          , ( QGenExpr QValueContext be s Int32
+                            , QGenExpr QValueContext be s Int32
+                            , QGenExpr QValueContext be s Int32
+                            )
                           )
                         )
                       )
@@ -383,14 +405,20 @@ integrateColumns variation = do
              , row ^. statusNumDocksAvailable * timeDelta (row ^. statusLastReported) pLastReported
              , row ^. statusNumDocksDisabled  * timeDelta (row ^. statusLastReported) pLastReported
              )
-           , ( row ^. vehicleTypesAvailableBoost   * timeDelta (row ^. statusLastReported) pLastReported
-             , row ^. vehicleTypesAvailableIconic  * timeDelta (row ^. statusLastReported) pLastReported
-             , row ^. vehicleTypesAvailableEfit    * timeDelta (row ^. statusLastReported) pLastReported
-             , row ^. vehicleTypesAvailableEfitG5  * timeDelta (row ^. statusLastReported) pLastReported
-             , row ^. vehicleTypesAvailableChloe   * timeDelta (row ^. statusLastReported) pLastReported
-             , row ^. vehicleTypesAvailableCosmo   * timeDelta (row ^. statusLastReported) pLastReported
-             , row ^. vehicleTypesAvailableAstro   * timeDelta (row ^. statusLastReported) pLastReported
-             , row ^. vehicleTypesAvailableMetro   * timeDelta (row ^. statusLastReported) pLastReported
+           , ( ( row ^. vehicleTypesAvailableBoost          * timeDelta (row ^. statusLastReported) pLastReported
+               , row ^. vehicleTypesAvailableIconic         * timeDelta (row ^. statusLastReported) pLastReported
+               , row ^. vehicleTypesAvailableEfit           * timeDelta (row ^. statusLastReported) pLastReported
+               , row ^. vehicleTypesAvailableEfitG5         * timeDelta (row ^. statusLastReported) pLastReported
+               )
+             , ( row ^. vehicleTypesAvailableChloe          * timeDelta (row ^. statusLastReported) pLastReported
+               , row ^. vehicleTypesAvailableCosmo          * timeDelta (row ^. statusLastReported) pLastReported
+               , row ^. vehicleTypesAvailableAstro          * timeDelta (row ^. statusLastReported) pLastReported
+               , row ^. vehicleTypesAvailableMetro          * timeDelta (row ^. statusLastReported) pLastReported
+               )
+             , ( row ^. vehicleTypesAvailableMetroBase      * timeDelta (row ^. statusLastReported) pLastReported
+               , row ^. vehicleTypesAvailableMetroConnected * timeDelta (row ^. statusLastReported) pLastReported
+               , row ^. vehicleTypesAvailableTrailer        * timeDelta (row ^. statusLastReported) pLastReported
+               )
              )
            )
        ) (reuse lagged)
@@ -404,14 +432,20 @@ integrateColumns variation = do
                      , secondsBikesDisabled
                      , secondsDocksAvailable
                      , secondsDocksDisabled)
-                   , ( secondsBoostAvailable
-                     , secondsIconicAvailable
-                     , secondsEfitAvailable
-                     , secondsEfitG5Available
-                     , secondsChloeAvailable
-                     , secondsCosmoAvailable
-                     , secondsAstroAvailable
-                     , secondsMetroAvailable
+                   , ( ( secondsBoostAvailable
+                       , secondsIconicAvailable
+                       , secondsEfitAvailable
+                       , secondsEfitG5Available
+                       )
+                     , ( secondsChloeAvailable
+                       , secondsCosmoAvailable
+                       , secondsAstroAvailable
+                       , secondsMetroAvailable
+                       )
+                     , ( secondsMetroBaseAvailable
+                       , secondsMetroConnectedAvailable
+                       , secondsTrailerAvailable
+                       )
                      )
                    ) -> ( group_       ((_unInformationStationId . _statusInfoId . _statusCommon) status)
                         , fromMaybe_ 0 (sum_ dLastReported)
@@ -420,14 +454,20 @@ integrateColumns variation = do
                           , fromMaybe_ 0 (sum_ secondsDocksAvailable)
                           , fromMaybe_ 0 (sum_ secondsDocksDisabled)
                           )
-                        , ( fromMaybe_ 0 (sum_ secondsBoostAvailable)
-                          , fromMaybe_ 0 (sum_ secondsIconicAvailable)
-                          , fromMaybe_ 0 (sum_ secondsEfitAvailable)
-                          , fromMaybe_ 0 (sum_ secondsEfitG5Available)
-                          , fromMaybe_ 0 (sum_ secondsChloeAvailable)
-                          , fromMaybe_ 0 (sum_ secondsCosmoAvailable)
-                          , fromMaybe_ 0 (sum_ secondsAstroAvailable)
-                          , fromMaybe_ 0 (sum_ secondsMetroAvailable)
+                        , ( ( fromMaybe_ 0 (sum_ secondsBoostAvailable)
+                            , fromMaybe_ 0 (sum_ secondsIconicAvailable)
+                            , fromMaybe_ 0 (sum_ secondsEfitAvailable)
+                            , fromMaybe_ 0 (sum_ secondsEfitG5Available)
+                            )
+                          , ( fromMaybe_ 0 (sum_ secondsChloeAvailable)
+                            , fromMaybe_ 0 (sum_ secondsCosmoAvailable)
+                            , fromMaybe_ 0 (sum_ secondsAstroAvailable)
+                            , fromMaybe_ 0 (sum_ secondsMetroAvailable)
+                            )
+                          , ( fromMaybe_ 0 (sum_ secondsMetroBaseAvailable)
+                            , fromMaybe_ 0 (sum_ secondsMetroConnectedAvailable)
+                            , fromMaybe_ 0 (sum_ secondsTrailerAvailable)
+                            )
                           )
                         )
                  ) (reuse chargings)
