@@ -100,11 +100,15 @@ executable haskbike
     -- Other library packages from which modules are imported.
     build-depends:    base
                     , haskbike-core
+                    , haskbike-client
+                    , haskbike-database
                     , haskbike-cli
 
                     , co-log
+                    , effectful
                     , mtl
                     , optparse-applicative
+                    , resource-pool >= 0.4.0.0
                     , text
                     , time
                     , unliftio
@@ -171,9 +175,11 @@ library
                     , bytestring
                     , co-log
                     , directory
+                    , effectful
                     , exceptions
                     , lens
                     , optparse-applicative
+                    , resource-pool >= 0.4.0.0
                     , text
                     , text-show
                     , time
@@ -220,6 +226,7 @@ test-suite haskbike-cli-test
                     , haskbike-database
                     , haskbike-cli
                     , aeson
+                    , effectful
                     , optparse-applicative
                     , postgresql-simple
                     , tasty

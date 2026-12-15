@@ -6,23 +6,22 @@ module Haskbike.CLI.Debug
      ) where
 
 
-import           Colog                                  ( logDebug )
-
-import           Control.Monad.Catch                    ( MonadCatch )
-
 import           Data.Maybe                             ( fromMaybe )
 import           Data.Proxy
 import           Data.Text.Lazy                         ( Text, pack )
 
-import           Database.Beam.Schema.Tables
+import           Database.Beam.Schema.Tables            ( tableValuesNeeded )
+
+import           Effectful
 
 import           Haskbike.API.MockServer
-import           Haskbike.AppEnv
 import           Haskbike.CLI.Options
 import           Haskbike.CLI.QueryFormat
 import           Haskbike.Database.BikeShare
 import           Haskbike.Database.Operations
 import           Haskbike.Database.Tables.StationStatus
+import           Haskbike.Effects.Database              ( Database )
+import           Haskbike.Effects.Log                   ( Log, logDebug )
 
 import           Prelude                                hiding ( log )
 
@@ -30,12 +29,10 @@ import           System.Console.ANSI
 
 import           TextShow                               ( showt )
 
-import           UnliftIO
-
 
 -- | Dispatch CLI arguments for debugging.
-dispatchDebug :: (HasEnv (Env AppM) m, MonadCatch m, MonadUnliftIO m, MonadFail m)
-              => DebugCommand -> m ()
+dispatchDebug :: (Database :> es, Log :> es, IOE :> es)
+              => DebugCommand -> Eff es ()
 
 dispatchDebug (MockServer opts) = do
   logDebug "Starting mock server."
