@@ -89,6 +89,7 @@ library
                     , Haskbike.API.Utils
                     , Haskbike.API.VehicleType
                     , Haskbike.API.VehicleTypeFull
+                    , Haskbike.Effects.GbfsClient
 
     -- LANGUAGE extensions used by modules in this package.
     -- other-extensions:
@@ -100,6 +101,7 @@ library
                     , attoparsec
                     , co-log
                     , containers
+                    , effectful
                     , exceptions
                     , lens
                     , pretty-simple
