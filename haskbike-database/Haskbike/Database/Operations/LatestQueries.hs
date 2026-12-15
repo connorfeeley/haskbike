@@ -4,14 +4,14 @@ module Haskbike.Database.Operations.LatestQueries
      ( queryLatestQueries
      ) where
 
-import           Control.Monad.Catch                ( MonadCatch )
+import           Database.Beam                      hiding ( Database )
 
-import           Database.Beam
+import           Effectful
 
-import           Haskbike.AppEnv
 import           Haskbike.Database.Expressions
 import           Haskbike.Database.Tables.QueryLogs
+import           Haskbike.Effects.Database          ( Database, withPostgres )
 
 
-queryLatestQueries :: (HasEnv env m, MonadIO m, MonadCatch m) => m [QueryLog]
+queryLatestQueries :: Database :> es => Eff es [QueryLog]
 queryLatestQueries = withPostgres . runSelectReturningList $ select queryLatestQueryLogsE
