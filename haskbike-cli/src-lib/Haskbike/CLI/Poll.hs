@@ -13,6 +13,7 @@ import           Control.Monad                     ( forever, void )
 import qualified Data.Text                         as T
 
 import           Effectful
+import           Effectful.Concurrent.Async        ( Async, Concurrent, async, waitAnyCancel )
 
 import           Haskbike.API.APIEntity
 import qualified Haskbike.API.Client               as C
@@ -31,11 +32,11 @@ import           Servant.Client                    ( ClientM )
 
 import           TextShow                          ( showt )
 
-import           UnliftIO                          ( Async, async, catch, newTBQueueIO, newTVarIO, waitAnyCancel )
+import           UnliftIO                          ( catch, newTBQueueIO, newTVarIO )
 
 
 -- | Dispatch CLI arguments to the poller.
-dispatchPoll :: (Database :> es, GbfsClient :> es, Log :> es, IOE :> es)
+dispatchPoll :: (Database :> es, GbfsClient :> es, Log :> es, Concurrent :> es, IOE :> es)
              => PollOptions
              -> Eff es ()
 dispatchPoll opts = pollClient opts `catch` handlePollException
@@ -48,7 +49,7 @@ handlePollException :: Log :> es
 handlePollException e = logError ("Poll exception: " <> (T.pack . show) e) >> throw e
 
 
-makePollThreadPair :: (APIPersistable apiType dbType, Database :> es, GbfsClient :> es, Log :> es, IOE :> es)
+makePollThreadPair :: (APIPersistable apiType dbType, Database :> es, GbfsClient :> es, Log :> es, Concurrent :> es, IOE :> es)
                    => EndpointQueried -> ClientM (ResponseWrapper apiType) -> Eff es (Async a1, Async a2)
 makePollThreadPair endpoint endpointFn = do
   lastUpdated  <- liftIO (newTVarIO 0)
@@ -62,7 +63,7 @@ makePollThreadPair endpoint endpointFn = do
     secondsInHour = 3600
     averagePollSeconds = 30
 
-pollClient :: (Database :> es, GbfsClient :> es, Log :> es, IOE :> es)
+pollClient :: (Database :> es, GbfsClient :> es, Log :> es, Concurrent :> es, IOE :> es)
            => PollOptions -> Eff es ()
 pollClient pollOptions = do
   -- Populate status changes table if switch was enabled.

@@ -16,6 +16,7 @@ import           Data.Time                    ( TimeZone, getCurrentTimeZone )
 import           Database.Beam.Postgres       ( ConnectInfo (connectPassword), Connection )
 
 import           Effectful
+import           Effectful.Concurrent         ( Concurrent, runConcurrent )
 import           Effectful.Reader.Static      ( Reader, runReader )
 
 import           Haskbike.API.BikeShare       ( bikeshareBaseUrl )
@@ -81,6 +82,7 @@ main = do
 
   -- Run the application.
   runEff
+    . runConcurrent
     . runLogColog logAction
     . runReader timeZone
     . runDatabase (logDatabase options) connPool
@@ -109,7 +111,7 @@ main = do
 
 
 -- | Main application entry point.
-appMain :: (Database :> es, GbfsClient :> es, Log :> es, Reader TimeZone :> es, IOE :> es)
+appMain :: (Database :> es, GbfsClient :> es, Log :> es, Reader TimeZone :> es, Concurrent :> es, IOE :> es)
         => Bool -> Pool Connection -> LogAction IO Message -> Options -> Eff es ()
 appMain logDb connPool logAction options = do
   logInfo $ "Starting Toronto Bikeshare CLI with verbosity '" <> T.pack (show (logLevel options)) <> "'."

@@ -15,6 +15,7 @@ import           Data.Text.Lazy                  ( Text, pack, toStrict, unlines
 import           Data.Time                       ( TimeZone )
 
 import           Effectful
+import           Effectful.Concurrent.Async      ( Concurrent, concurrently )
 import           Effectful.Reader.Static         ( Reader, ask )
 
 import           Haskbike.API.Client
@@ -35,11 +36,9 @@ import           Servant.Client
 
 import           Text.Pretty.Simple.Extras
 
-import           UnliftIO                        ( concurrently )
-
 
 -- | Dispatch CLI arguments to the query interface.
-dispatchQuery :: (Database :> es, GbfsClient :> es, Log :> es, Reader TimeZone :> es, IOE :> es)
+dispatchQuery :: (Database :> es, GbfsClient :> es, Log :> es, Reader TimeZone :> es, Concurrent :> es, IOE :> es)
               => QueryOptions
               -> Eff es ()
 dispatchQuery options = do
@@ -53,7 +52,7 @@ dispatchQuery options = do
 
 
 -- | Refresh the database with the latest information and status from the API.
-refreshStationData :: (Database :> es, GbfsClient :> es, Log :> es, IOE :> es)
+refreshStationData :: (Database :> es, GbfsClient :> es, Log :> es, Concurrent :> es)
                    => Eff es ()
 refreshStationData = do
   logDebug "Concurrently fetching station information and status from API."
@@ -69,7 +68,7 @@ refreshStationData = do
 
 
 -- | Concurrently request station information and status.
-requestStationDataConcurrently :: (GbfsClient :> es, IOE :> es)
+requestStationDataConcurrently :: (GbfsClient :> es, Concurrent :> es)
                                => Eff es (Either ClientError (ResponseWrapper [StationInformation]), Either ClientError (ResponseWrapper [StationStatus]))
 requestStationDataConcurrently = concurrently
   (runQueryM stationInformation)

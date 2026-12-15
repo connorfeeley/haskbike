@@ -104,14 +104,11 @@ executable haskbike
                     , haskbike-database
                     , haskbike-cli
 
-                    , co-log
                     , effectful
-                    , mtl
                     , optparse-applicative
                     , resource-pool >= 0.4.0.0
                     , text
                     , time
-                    , unliftio
 
                     , http-client
                     , http-client-tls
@@ -173,7 +170,6 @@ library
                     , attoparsec
                     , boxes
                     , bytestring
-                    , co-log
                     , directory
                     , effectful
                     , exceptions
@@ -184,7 +180,6 @@ library
                     , text-show
                     , time
                     , unliftio
-                    , mtl
 
                     , aeson
                     , servant
@@ -227,14 +222,12 @@ test-suite haskbike-cli-test
                     , haskbike-cli
                     , aeson
                     , effectful
+                    , http-client
+                    , http-client-tls
                     , optparse-applicative
                     , postgresql-simple
                     , tasty
                     , tasty-hunit
+                    , text
                     , time
                     , unliftio
-                    , mtl
-                    , beam-core
-                    , exceptions
-                    , text
-                    , co-log

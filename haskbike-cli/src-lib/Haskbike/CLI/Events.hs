@@ -24,6 +24,7 @@ import           Data.Time.Extras
 import           Database.Beam                               hiding ( Database )
 
 import           Effectful
+import           Effectful.Concurrent.Async                  ( Concurrent, pooledMapConcurrently )
 
 import           Haskbike.CLI.Options
 import           Haskbike.CLI.QueryFormat
@@ -45,10 +46,8 @@ import qualified Text.PrettyPrint.Boxes                      as Box
 
 import           TextShow                                    ( showt )
 
-import           UnliftIO                                    ( pooledMapConcurrently )
-
 -- | Dispatch CLI arguments for debugging.
-dispatchEvents :: (Database :> es, Log :> es, IOE :> es)
+dispatchEvents :: (Database :> es, Log :> es, Concurrent :> es, IOE :> es)
                => EventSubcommand -> Eff es ()
 dispatchEvents (EventRange options)  = do
   -- For defaults

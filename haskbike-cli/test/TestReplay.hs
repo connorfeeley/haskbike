@@ -11,12 +11,13 @@ import           Data.Time
 
 import           Database.PostgreSQL.Simple             ( execute_ )
 
+import           Effectful
+
 import           GHC.Exts                               ( fromString )
 
 import           Haskbike.API.ResponseWrapper           ( ResponseWrapper (..) )
 import           Haskbike.API.Utils                     ( StationStatusSimple (..), baseStatus,
                                                           stationStatusFromSimple )
-import           Haskbike.AppEnv                        ( withPooledConn )
 import           Haskbike.CLI.Options                   ( Command (..), ReplayOptions (..), commandParser )
 import           Haskbike.CLI.Replay                    ( ReplaySummary (..), replayQueryLog )
 import           Haskbike.Database.BikeShare
@@ -25,13 +26,12 @@ import           Haskbike.Database.Operations           ( insertStationInformati
 import           Haskbike.Database.Operations.QueryLogs ( insertQueryLog, queryReplayableQueryLogs )
 import           Haskbike.Database.Tables.QueryLogs
 import           Haskbike.Database.Test.Utils
+import           Haskbike.Effects.Database              ( withDbConnection )
 
 import           Options.Applicative
 
 import           Test.Tasty
 import           Test.Tasty.HUnit
-
-import           UnliftIO                               ( liftIO )
 
 
 tests :: TestTree
@@ -80,6 +80,10 @@ assertReplayOptionsParseTo args expectedOptions =
     Failure failure                -> assertFailure (fst (renderFailure failure "haskbike-cli"))
     CompletionInvoked _completion  -> assertFailure "expected a parse result, got a completion request"
 
+expectSingle :: IOE :> es => [a] -> Eff es a
+expectSingle [x] = pure x
+expectSingle xs  = liftIO $ assertFailure ("Expected 1 pending query log, got " <> show (length xs))
+
 -- | Replaying a failed query whose stored body decodes successfully inserts its rows, marks it
 -- replayed, and is no longer returned by 'queryReplayableQueryLogs'.
 replayInsertsDecodableFailedQuery :: IO ()
@@ -88,8 +92,8 @@ replayInsertsDecodableFailedQuery = withTempDbM Silent migrateDB $ do
   loggedTime   <- liftIO getCurrentTime
   void $ insertQueryLog (QueryFailure loggedTime StationInformationEP "decode" (toJSON infoResponse))
 
-  [queryLog] <- queryReplayableQueryLogs Nothing Nothing Nothing Nothing Nothing
-  summary    <- replayQueryLog False queryLog
+  queryLog <- queryReplayableQueryLogs Nothing Nothing Nothing Nothing Nothing >>= expectSingle
+  summary  <- replayQueryLog False queryLog
   liftIO $ assertEqual "Replayed the query log"        1 (rsReplayed summary)
 
   infoRowCount    <- queryRowCount bikeshareStationInformation
@@ -105,8 +109,8 @@ replayLeavesUndecodableBodyPending = withTempDbM Silent migrateDB $ do
   loggedTime <- liftIO getCurrentTime
   void $ insertQueryLog (QueryFailure loggedTime StationInformationEP "decode" (object ["nonsense" .= True]))
 
-  [queryLog] <- queryReplayableQueryLogs Nothing Nothing Nothing Nothing Nothing
-  summary    <- replayQueryLog False queryLog
+  queryLog <- queryReplayableQueryLogs Nothing Nothing Nothing Nothing Nothing >>= expectSingle
+  summary  <- replayQueryLog False queryLog
   liftIO $ assertEqual "Counted as undecodable" 1 (rsUndecodable summary)
 
   stillPending <- queryReplayableQueryLogs Nothing Nothing Nothing Nothing Nothing
@@ -120,8 +124,8 @@ replayDryRunDoesNotMarkOrInsert = withTempDbM Silent migrateDB $ do
   loggedTime   <- liftIO getCurrentTime
   void $ insertQueryLog (QueryFailure loggedTime StationInformationEP "decode" (toJSON infoResponse))
 
-  [queryLog] <- queryReplayableQueryLogs Nothing Nothing Nothing Nothing Nothing
-  summary    <- replayQueryLog True queryLog
+  queryLog <- queryReplayableQueryLogs Nothing Nothing Nothing Nothing Nothing >>= expectSingle
+  summary  <- replayQueryLog True queryLog
   liftIO $ assertEqual "Dry run counts as replayed" 1 (rsReplayed summary)
 
   infoRowCount <- queryRowCount bikeshareStationInformation
@@ -147,7 +151,7 @@ replayRecordsFailingQueryAndContinues = withTempDbM Silent migrateDB $ do
 
   -- 3. Add a CHECK constraint mimicking a production "no partition for row" failure: any status
   -- reported at or after the cutoff violates it, so replaying query A's insert throws a 'SqlError'.
-  void $ withPooledConn (\conn () -> execute_ conn constraintSql) ()
+  void $ withDbConnection (\conn -> execute_ conn constraintSql)
 
   -- 4. Replay both pending queries, oldest logged first (A, then B).
   pendingBeforeReplay <- queryReplayableQueryLogs Nothing Nothing Nothing Nothing Nothing
