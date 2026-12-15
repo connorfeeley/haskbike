@@ -8,30 +8,29 @@ module Haskbike.Server.Data.StationStatusVisualization
      , generateJsonDataSourceIntegral
      ) where
 
-import           Colog
-
 import           Control.Lens                           hiding ( (.=) )
-import           Control.Monad.Catch                    ( MonadCatch )
 
 import           Data.Aeson
 import qualified Data.Text                              as T
 import           Data.Time
 import           Data.Time.Extras
 
+import           Effectful
+import           Effectful.Reader.Static                ( Reader, ask, asks )
+
 import           GHC.Generics                           ( Generic )
 
-import           Haskbike.AppEnv
 import           Haskbike.Database.Expressions
 import           Haskbike.Database.Operations.Factors
 import           Haskbike.Database.StatusVariationQuery
 import           Haskbike.Database.Tables.StationStatus
+import           Haskbike.Effects.Database              ( Database )
+import           Haskbike.Effects.Log                   ( Log, logDebug )
 import           Haskbike.Server.StatusDataParams
-import           Haskbike.ServerEnv
+import           Haskbike.ServerConfig                  ( ServerConfig (..) )
 import           Haskbike.TimeInterval
 
 import           TextShow                               ( showt )
-
-import           UnliftIO
 
 
 -- | Type representing a the visualization data for a BikeShare station's status.
@@ -94,10 +93,10 @@ fromBeamStationStatusToVisJSON status =
                              }
 
 
-generateJsonDataSource :: (HasEnv env m, MonadIO m, MonadCatch m, HasServerEnv env m) => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> m [StationStatusVisualization]
+generateJsonDataSource :: (Database :> es, Log :> es, Reader ServerConfig :> es, Reader TimeZone :> es, IOE :> es) => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> Eff es [StationStatusVisualization]
 generateJsonDataSource (Just stationId) startTime endTime = do
   logDebug $ "Generating JSON data source for station " <> showt stationId <> ": " <> (T.pack . show) startTime <> " to " <> (T.pack . show) endTime
-  tz <- getTz
+  tz <- ask @TimeZone
   currentUtc <- liftIO getCurrentTime
 
   let params = StatusDataParams tz currentUtc (TimePair startTime endTime tz currentUtc)
@@ -108,8 +107,8 @@ generateJsonDataSource (Just stationId) startTime endTime = do
 
 generateJsonDataSource Nothing startTime endTime = do
   logDebug $ "Generating JSON data source for system: " <> " " <> (T.pack . show) startTime <> " to " <> (T.pack . show) endTime
-  tz <- getTz
-  maxIntervals <- getServerMaxIntervals
+  tz <- ask @TimeZone
+  maxIntervals <- asks serverMaxIntervals
   currentUtc <- liftIO getCurrentTime
 
   let params = StatusDataParams tz currentUtc (TimePair startTime endTime tz currentUtc)
@@ -145,9 +144,9 @@ generateJsonDataSource Nothing startTime endTime = do
             }
 
 
-generateJsonDataSourceIntegral :: (HasEnv env m, MonadIO m, MonadCatch m) => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> m [StatusIntegral]
+generateJsonDataSourceIntegral :: (Database :> es, Reader TimeZone :> es, IOE :> es) => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> Eff es [StatusIntegral]
 generateJsonDataSourceIntegral stationId startTime endTime = do
-  tz <- getTz
+  tz <- ask @TimeZone
   currentUtc <- liftIO getCurrentTime
 
   let params = StatusDataParams tz currentUtc (TimePair startTime endTime tz currentUtc)
@@ -161,9 +160,9 @@ generateJsonDataSourceIntegral stationId startTime endTime = do
     )
 
 
-generateJsonDataSourceFactor :: (HasEnv env m, MonadIO m, MonadCatch m) => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> m [StatusFactor]
+generateJsonDataSourceFactor :: (Database :> es, Reader TimeZone :> es, IOE :> es) => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> Eff es [StatusFactor]
 generateJsonDataSourceFactor stationId startTime endTime = do
-  tz <- getTz
+  tz <- ask @TimeZone
   currentUtc <- liftIO getCurrentTime
 
   let params = StatusDataParams tz currentUtc (TimePair startTime endTime tz currentUtc)

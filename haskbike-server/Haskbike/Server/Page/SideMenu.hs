@@ -9,12 +9,11 @@ module Haskbike.Server.Page.SideMenu
      , versionLink
      ) where
 
-import           Control.Monad.Catch
-import           Control.Monad.Reader
-
 import qualified Data.Text                              as T
 
-import           Haskbike.AppEnv
+import           Effectful
+import           Effectful.Reader.Static                ( Reader, asks )
+
 import           Haskbike.Server.Classes
 import           Haskbike.Server.ExternalAssets
 import           Haskbike.Server.LatestQueries
@@ -22,7 +21,7 @@ import           Haskbike.Server.LatestQueriesComponent
 import           Haskbike.Server.Page.Utils
 import           Haskbike.Server.PureCSS
 import           Haskbike.Server.Routes.Static
-import           Haskbike.ServerEnv
+import           Haskbike.ServerConfig                  ( ServerConfig (..) )
 import           Haskbike.Version
 
 import           Lucid
@@ -116,12 +115,11 @@ versionLink ver = linkElement shortVersion
     urlForVersion object = baseUrl <> object
 
 -- | 'SideMenu' smart constructor.
-sideMenu :: (HasEnv env m, MonadIO m, ToHtml a, ToHtmlComponents a, MonadCatch m, HasServerEnv env m)
-         -- => Link
+sideMenu :: (Reader ServerConfig :> es, ToHtml a, ToHtmlComponents a)
          => a
-         -> m (PureSideMenu a)
+         -> Eff es (PureSideMenu a)
 sideMenu content = do
-  assetsLocation <- getServerAssetsLocation
+  assetsLocation <- asks serverAssets
   pure $
     PureSideMenu
     { pageContent       = content

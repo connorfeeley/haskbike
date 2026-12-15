@@ -2,18 +2,17 @@
 
 module Haskbike.Server.Data.SystemInformationVisualization where
 
-import           Control.Monad.Catch                            ( MonadCatch )
-
 import           Data.Aeson
 import           Data.Time
 
+import           Effectful
+import           Effectful.Reader.Static                        ( Reader, ask )
+
 import           GHC.Generics                                   ( Generic )
 
-import           Haskbike.AppEnv
 import           Haskbike.Database.Operations.SystemInformation
 import           Haskbike.Database.Tables.SystemInformation
-
-import           UnliftIO
+import           Haskbike.Effects.Database                      ( Database )
 
 
 -- | Type representing a the visualization data for a BikeShare station's status.
@@ -43,10 +42,10 @@ fromBeamSysInfoCntToVisJSON sysInfCnt =
                                       }
 
 
-generateJsonDataSourceSysInfo :: (HasEnv env m, MonadIO m, MonadCatch m, MonadUnliftIO m)
-                              => Maybe LocalTime -> Maybe LocalTime -> m [SystemInformationCountVisualization]
+generateJsonDataSourceSysInfo :: (Database :> es, Reader TimeZone :> es)
+                              => Maybe LocalTime -> Maybe LocalTime -> Eff es [SystemInformationCountVisualization]
 generateJsonDataSourceSysInfo startTime endTime = do
-  tz <- getTz
+  tz <- ask @TimeZone
   let toUtc = fmap (localTimeToUTC tz)
   result <- queryLatestSystemInfo (toUtc startTime) (toUtc endTime)
 
