@@ -12,12 +12,14 @@ import           Database.Beam.Migrate.Simple
 import           Database.Beam.Postgres
 import qualified Database.Beam.Postgres.Migrate              as Pg
 
-import           Haskbike.AppEnv
+import           Effectful
+
 import qualified Haskbike.Database.Schema.V001.BikeShare     as V001
 import           Haskbike.Database.Schema.V001.Migrations    ( allowDestructive )
 import qualified Haskbike.Database.Schema.V001.Migrations    as V001
 import qualified Haskbike.Database.Schema.V002.BikeShare     as V002
 import qualified Haskbike.Database.Schema.V002.StationLookup as V002
+import           Haskbike.Effects.Database                   ( Database, withPostgres )
 
 migrationStationLookup :: CheckedDatabaseSettings Postgres V001.BikeshareDb
                        -> Migration Postgres (CheckedDatabaseSettings Postgres V002.BikeshareDb)
@@ -34,7 +36,7 @@ migrationStationLookup oldDb =
 migration :: MigrationSteps Postgres () (CheckedDatabaseSettings Postgres V002.BikeshareDb)
 migration = V001.initialSetupStep >>> migrationStep "Add station lookup table" migrationStationLookup
 
-migrateDB :: AppM (Maybe (CheckedDatabaseSettings Postgres V002.BikeshareDb))
+migrateDB :: Database :> es => Eff es (Maybe (CheckedDatabaseSettings Postgres V002.BikeshareDb))
 migrateDB = do
   withPostgres $ bringUpToDateWithHooks
     allowDestructive

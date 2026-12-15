@@ -6,21 +6,20 @@ module Haskbike.Database.Schema.V003.Migrations
      ) where
 
 import           Control.Arrow                               ( (>>>) )
-import           Control.Monad.Catch                         ( MonadCatch, MonadThrow )
 
 import           Database.Beam.Migrate
 import           Database.Beam.Migrate.Simple
 import           Database.Beam.Postgres
 import qualified Database.Beam.Postgres.Migrate              as Pg
 
-import           Haskbike.AppEnv
+import           Effectful
+
 import           Haskbike.Database.Schema.V001.Migrations    ( allowDestructive )
 import qualified Haskbike.Database.Schema.V001.StationStatus as V001
 import qualified Haskbike.Database.Schema.V002.BikeShare     as V002
 import qualified Haskbike.Database.Schema.V002.Migrations    as V002
 import qualified Haskbike.Database.Schema.V003.BikeShare     as V003
-
-import           UnliftIO                                    ( MonadIO, MonadUnliftIO )
+import           Haskbike.Effects.Database                   ( Database, withPostgres )
 
 migrationStationStatusChanges :: CheckedDatabaseSettings Postgres V002.BikeshareDb
                               -> Migration Postgres (CheckedDatabaseSettings Postgres V003.BikeshareDb)
@@ -40,8 +39,8 @@ migration :: MigrationSteps Postgres () (CheckedDatabaseSettings Postgres V003.B
 migration = V002.migration >>> migrationStep description migrationStationStatusChanges
   where description = "Add station status changes table (station_status_changes) to store only station_status rows that differ from the previous row (by station ID)"
 
-migrateDB :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m)
-          => m (Maybe (CheckedDatabaseSettings Postgres V003.BikeshareDb))
+migrateDB :: Database :> es
+          => Eff es (Maybe (CheckedDatabaseSettings Postgres V003.BikeshareDb))
 migrateDB = do
   withPostgres $ bringUpToDateWithHooks
     allowDestructive
