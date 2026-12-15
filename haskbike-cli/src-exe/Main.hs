@@ -4,20 +4,21 @@ module Main
      ) where
 
 
-import           Colog
+import           Control.Monad                ( unless, when )
 
-import           Control.Monad             ( unless, when )
-import           Control.Monad.Reader      ( runReaderT )
+import           Data.Pool                    ( Pool )
+import qualified Data.Text                    as T
+import qualified Data.Text.IO                 as TIO
+import           Data.Text.Lazy               ( toStrict )
+import qualified Data.Text.Lazy               as TL
+import           Data.Time                    ( TimeZone, getCurrentTimeZone )
 
-import qualified Data.Text                 as T
-import qualified Data.Text.IO              as TIO
-import           Data.Text.Lazy            ( toStrict )
-import qualified Data.Text.Lazy            as TL
-import           Data.Time                 ( getCurrentTimeZone )
+import           Database.Beam.Postgres       ( ConnectInfo (connectPassword), Connection )
 
-import           Database.Beam.Postgres    ( ConnectInfo (connectPassword) )
+import           Effectful
+import           Effectful.Reader.Static      ( Reader, runReader )
 
-import           Haskbike.AppEnv
+import           Haskbike.API.BikeShare       ( bikeshareBaseUrl )
 import           Haskbike.CLI.Database
 import           Haskbike.CLI.Debug
 import           Haskbike.CLI.Events
@@ -26,27 +27,30 @@ import           Haskbike.CLI.Poll
 import           Haskbike.CLI.Query
 import           Haskbike.CLI.Replay
 import           Haskbike.CLI.Server
+import           Haskbike.Database.Connection ( mkDatabaseConnectionPool, mkDbConnectInfo )
+import           Haskbike.Effects.Database    ( Database, runDatabase )
+import           Haskbike.Effects.GbfsClient  ( GbfsClient, runGbfsClient )
+import           Haskbike.Effects.Log         ( Log, LogAction, Message, Severity (..), logDebug, logError, logInfo,
+                                                mkLogAction, runLogColog )
 import           Haskbike.Version
 
-import           Network.HTTP.Client       ( newManager )
-import           Network.HTTP.Client.TLS   ( tlsManagerSettings )
+import           Network.HTTP.Client          ( newManager )
+import           Network.HTTP.Client.TLS      ( tlsManagerSettings )
 
 import           Options.Applicative
 
-import           Prelude                   hiding ( log, unwords )
+import           Prelude                      hiding ( log, unwords )
 
-import           System.Exit               ( exitSuccess )
+import           System.Exit                  ( exitSuccess )
 import           System.IO
 
 import           Text.Pretty.Simple.Extras
-
-import           UnliftIO                  ( liftIO )
 
 
 main :: IO ()
 main = do
   -- Parse command line options.
-  options <- liftIO $ customExecParser (prefs $ helpShowGlobals <> showHelpOnEmpty <> showHelpOnError) opts
+  options <- customExecParser (prefs $ helpShowGlobals <> showHelpOnEmpty <> showHelpOnError) opts
 
   -- Check if version flag was used.
   when (optVersion options) $ do
@@ -54,7 +58,7 @@ main = do
     exitSuccess
 
   -- Log options when verbosity is high enough.
-  when (length (optVerbose options) >= 3) $ usingLoggerT logStdoutAction $
+  when (length (optVerbose options) >= 3) $ runEff . runLogColog logStdoutAction $
     logDebug $ "Options: " <> toStrict (pShowCompact options)
 
   -- Get the current time zone.
@@ -62,21 +66,26 @@ main = do
 
   -- Set up database connection pool.
   connInfo <- mkDbConnectInfo (optDatabase options)
-  usingLoggerT logStdoutAction $
+  runEff . runLogColog logStdoutAction $
     logInfo $ "Using database connection: " <> (TL.toStrict . pShowCompact . obfuscatePassword) connInfo
   connPool <- mkDatabaseConnectionPool connInfo
 
   -- Create HTTPS client manager.
-  clientManager <- liftIO $ newManager tlsManagerSettings
+  clientManager <- newManager tlsManagerSettings
 
-  -- Create the application environment.
-  let env = mainEnv (logLevel options) (logDatabase options) (optLogRichOutput options) timeZone connPool clientManager
+  -- Configure logging action.
+  let logAction = mkLogAction (logLevel options) (optLogRichOutput options)
 
   -- Disable stdout and stderr bufferring when --unbuffered is set.
   unless (optLogBuffering options) disableOutputBuffering
 
   -- Run the application.
-  runReaderT (unAppM $ appMain options) env
+  runEff
+    . runLogColog logAction
+    . runReader timeZone
+    . runDatabase (logDatabase options) connPool
+    . runGbfsClient clientManager bikeshareBaseUrl
+    $ appMain (logDatabase options) connPool logAction options
   where
     -- Obfuscate password by replacing with asterisks.
     obfuscatePassword connInfo = (connInfo { connectPassword = map (const '*') (connectPassword connInfo) })
@@ -86,7 +95,7 @@ main = do
 
     -- | Logging action for stdout.
     logStdoutAction :: LogAction IO Message
-    logStdoutAction = cmap fmtMessage logTextStdout
+    logStdoutAction = mkLogAction Debug False
 
     printVersionFromCabalAndGit = do
       TIO.putStrLn $ "Version: " <> getCabalVersion
@@ -99,10 +108,10 @@ main = do
           <> header "Toronto Bikeshare" )
 
 
--- Main application entry point inside the 'AppM' monad environment.
--- appMain :: (MonadUnliftIO m, MonadCatch m, MonadFail m,  HasServerEnv (ServerEnv m) (ReaderT (ServerEnv m) m),  MonadError S.ServerError m, HasEnv env m,  HasEnv (ServerEnv m) (ReaderT (ServerEnv m) m),  HasEnv    (ServerEnv (ReaderT (ServerEnv m) m))    (ServerAppM (ReaderT (ServerEnv m) m))) => Options -> m ()
-appMain :: Options -> AppM ()
-appMain options = do
+-- | Main application entry point.
+appMain :: (Database :> es, GbfsClient :> es, Log :> es, Reader TimeZone :> es, IOE :> es)
+        => Bool -> Pool Connection -> LogAction IO Message -> Options -> Eff es ()
+appMain logDb connPool logAction options = do
   logInfo $ "Starting Toronto Bikeshare CLI with verbosity '" <> T.pack (show (logLevel options)) <> "'."
   logInfo $ "Version: " <> getCabalVersion <> " | " <> getGitVersion
 
@@ -115,7 +124,7 @@ appMain options = do
     (Events e)    -> dispatchEvents (optEventsSubcommand e)
     (DebugMisc d) -> dispatchDebug d
     (Database _)  -> pure ()
-    (Server sv)   -> dispatchServer sv
+    (Server sv)   -> dispatchServer logDb connPool logAction sv
     (Replay r)    -> dispatchReplay r
 
 -- Convert CLI options to a logging severity.
