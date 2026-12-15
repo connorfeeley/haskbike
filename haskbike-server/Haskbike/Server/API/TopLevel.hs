@@ -10,6 +10,7 @@ module Haskbike.Server.API.TopLevel
 import           Data.Time                            ( TimeZone )
 
 import           Effectful
+import           Effectful.Concurrent                 ( Concurrent )
 import           Effectful.Error.Static               ( Error )
 import           Effectful.Reader.Static              ( Reader, asks )
 
@@ -32,7 +33,7 @@ import           Servant.Server.Generic
 
 
 -- | The API handlers.
-server :: (Database :> es, Log :> es, Reader ServerConfig :> es, Reader TimeZone :> es, Error ServerError :> es, IOE :> es)
+server :: (Database :> es, Log :> es, Reader ServerConfig :> es, Reader TimeZone :> es, Error ServerError :> es, Concurrent :> es, IOE :> es)
        => API (AsServerT (Eff es))
 server = API { parentDebugApi   = parentDebugApiHandler
              , homePage         = homePageHandler

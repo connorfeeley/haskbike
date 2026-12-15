@@ -29,6 +29,7 @@ import           Data.Time                                 ( TimeZone )
 import           Database.Beam.Postgres                    ( Connection )
 
 import           Effectful
+import           Effectful.Concurrent                      ( runConcurrent )
 import           Effectful.Error.Static                    ( runErrorNoCallStack )
 import           Effectful.Reader.Static                   ( runReader )
 
@@ -117,6 +118,7 @@ serverNt :: ServerConfig
          -> S.Handler a
 serverNt cfg tz logDb pool logAction action = S.Handler . ExceptT $
   runEff
+    . runConcurrent
     . runLogColog logAction
     . runDatabase logDb pool
     . runReader tz

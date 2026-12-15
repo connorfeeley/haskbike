@@ -14,6 +14,7 @@ import           Data.Time
 import           Data.Time.Extras
 
 import           Effectful
+import           Effectful.Concurrent.Async                          ( Concurrent, concurrently )
 import           Effectful.Reader.Static                             ( Reader, ask )
 
 import           Haskbike.API.VehicleType
@@ -39,12 +40,10 @@ import           Haskbike.ServerConfig                               ( ServerCon
 import           Servant                                             hiding ( (:>) )
 import           Servant.Server.Generic
 
-import           UnliftIO                                            ( concurrently )
-
 
 -- * Handlers.
 
-statusHandler :: (Database :> es, Log :> es, Reader ServerConfig :> es, Reader TimeZone :> es, IOE :> es) => DataAPI (AsServerT (Eff es))
+statusHandler :: (Database :> es, Log :> es, Reader ServerConfig :> es, Reader TimeZone :> es, Concurrent :> es, IOE :> es) => DataAPI (AsServerT (Eff es))
 statusHandler =  DataAPI { dataForStation       = stationStatusData
                          , integralsForStation  = stationIntegralData
                          , factorsForStation    = stationFactorData
@@ -87,7 +86,7 @@ systemInfoDataHandler startTime endTime = do
   logDebug "Created factor JSON payload"
   pure dataSource
 
-performanceCsvHandler :: (Database :> es, Log :> es, Reader TimeZone :> es, IOE :> es) => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> Eff es (Headers '[Header "Content-Disposition" T.Text] BL.ByteString)
+performanceCsvHandler :: (Database :> es, Log :> es, Reader TimeZone :> es, Concurrent :> es, IOE :> es) => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> Eff es (Headers '[Header "Content-Disposition" T.Text] BL.ByteString)
 performanceCsvHandler stationId startTime endTime = do
   tz <- ask @TimeZone
   currentUtc <- liftIO getCurrentTime
@@ -182,7 +181,7 @@ handleStationListData latestTime = do
     tshow = T.pack . show
 
 
-handleEmptyFullData :: (Database :> es, Log :> es, Reader TimeZone :> es, IOE :> es)
+handleEmptyFullData :: (Database :> es, Log :> es, Reader TimeZone :> es, Concurrent :> es, IOE :> es)
                     => Maybe LocalTime -> Maybe LocalTime -> Eff es [DB.EmptyFullRecord]
 handleEmptyFullData start end = do
   tz <- ask @TimeZone

@@ -16,6 +16,7 @@ import           Data.Time
 import           Data.Time.Extras
 
 import           Effectful
+import           Effectful.Concurrent.Async                              ( Concurrent, concurrently )
 import           Effectful.Error.Static                                  ( Error, throwError )
 import           Effectful.Reader.Static                                 ( Reader, ask, asks )
 
@@ -45,14 +46,12 @@ import           Haskbike.ServerConfig                                   ( Serve
 import           Servant                                                 hiding ( (:>), throwError )
 import           Servant.Server.Generic                                  ( AsServerT )
 
-import           UnliftIO                                                ( concurrently )
-
-componentsHandler :: (Database :> es, Log :> es, Reader ServerConfig :> es, Reader TimeZone :> es, Error ServerError :> es, IOE :> es)
+componentsHandler :: (Database :> es, Log :> es, Reader ServerConfig :> es, Reader TimeZone :> es, Error ServerError :> es, Concurrent :> es, IOE :> es)
                   => ComponentsAPI (AsServerT (Eff es))
 componentsHandler =
   ComponentsAPI { eventsComponents = eventsComponentHandler }
 
-eventsComponentHandler :: (Database :> es, Log :> es, Reader ServerConfig :> es, Reader TimeZone :> es, Error ServerError :> es, IOE :> es)
+eventsComponentHandler :: (Database :> es, Log :> es, Reader ServerConfig :> es, Reader TimeZone :> es, Error ServerError :> es, Concurrent :> es, IOE :> es)
                        => EventsComponentAPI (AsServerT (Eff es))
 eventsComponentHandler = EventsComponentAPI
   { dockingEventsHeader          = dockingsHeader
@@ -120,7 +119,7 @@ chargingInfrastructureHeaderHandler t = do
                                            }
     _ ->  throwError err500 { errBody = "Unable to calculate charging infrastructure counts." }
 
-performanceHeaderHandler :: (Database :> es, Log :> es, Reader TimeZone :> es, Error ServerError :> es, IOE :> es)
+performanceHeaderHandler :: (Database :> es, Log :> es, Reader TimeZone :> es, Error ServerError :> es, Concurrent :> es, IOE :> es)
                          => Int -> Maybe LocalTime -> Maybe LocalTime
                          -> Eff es PerformanceData
 performanceHeaderHandler stationId startTime endTime = do

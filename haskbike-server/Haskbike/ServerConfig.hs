@@ -11,6 +11,7 @@ import qualified Data.Text                           as T
 import           Data.Time                           ( TimeZone )
 
 import           Effectful
+import           Effectful.Concurrent                ( Concurrent )
 import           Effectful.Error.Static              ( Error )
 import           Effectful.Reader.Static             ( Reader )
 
@@ -38,6 +39,7 @@ type ServerEffects =
    , Reader TimeZone
    , Database
    , Log
+   , Concurrent
    , IOE
    ]
 
