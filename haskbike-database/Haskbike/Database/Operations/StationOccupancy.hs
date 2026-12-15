@@ -10,31 +10,31 @@ module Haskbike.Database.Operations.StationOccupancy
      , warmStationOccupancyAllStations
      ) where
 
-import           Colog                                       ( logDebug )
-
 import           Control.Lens                                hiding ( reuse, (<.) )
 import           Control.Monad
-import           Control.Monad.Catch                         ( MonadCatch )
 
 import           Data.Int                                    ( Int32 )
 import qualified Data.Text                                   as T
 import           Data.Time
 import           Data.Time.Extras                            ( ceilingUtcToBucket, floorUtcToBucket )
 
-import           Database.Beam
+import           Database.Beam                               hiding ( Database )
 import           Database.Beam.Backend.SQL.BeamExtensions    ( MonadBeamInsertReturning, conflictingFields,
                                                                runInsertReturningList )
 import           Database.Beam.Postgres                      ( Postgres )
 import qualified Database.Beam.Postgres                      as Pg
 import qualified Database.Beam.Postgres.Full                 as Pg
 
-import           Haskbike.AppEnv
+import           Effectful
+
 import           Haskbike.Database.BikeShare
 import           Haskbike.Database.Expressions
 import           Haskbike.Database.Operations.Utils
 import           Haskbike.Database.Tables.StationInformation
 import           Haskbike.Database.Tables.StationOccupancy
 import           Haskbike.Database.Tables.StationStatus
+import           Haskbike.Effects.Database                   ( Database, withPostgres, withPostgresTransaction )
+import           Haskbike.Effects.Log                        ( Log, logDebug )
 
 -- | PostgreSQL GREATEST and LEAST.
 greatest_, least_ :: QGenExpr ctx Postgres s a -> QGenExpr ctx Postgres s a -> QGenExpr ctx Postgres s a
@@ -244,9 +244,9 @@ lookupStationOccupancy emptyThresh fullThresh stationId startT endT = do
 -- expensive 'stationOccupancyThreshE' work. Logs each call as
 -- @[occupancy-cache] HIT|MISS station=... start=... end=... rows=N@
 -- at Debug severity (visible with @just serve --log-database@).
-queryStationOccupancy :: (HasEnv env m, MonadCatch m, Integral a, Show a)
+queryStationOccupancy :: (Database :> es, Log :> es, Integral a, Show a)
                       => Int32 -> Int32 -> Maybe a -> UTCTime -> UTCTime
-                      -> m [(StationInformation, StationOccupancy)]
+                      -> Eff es [(StationInformation, StationOccupancy)]
 queryStationOccupancy emptyThresh fullThresh stationId startT endT = do
   let tag = T.pack $ "station=" <> show stationId
                   <> " start=" <> show startT
@@ -284,9 +284,9 @@ occupancyCacheBucket = 3600
 --
 -- Returned data covers AT LEAST the requested range (by up to one bucket
 -- on each end). For day- or week-scale visualizations this is invisible.
-queryStationOccupancyBucketed :: (HasEnv env m, MonadCatch m, Integral a, Show a)
+queryStationOccupancyBucketed :: (Database :> es, Log :> es, Integral a, Show a)
                               => Int32 -> Int32 -> Maybe a -> UTCTime -> UTCTime
-                              -> m [(StationInformation, StationOccupancy)]
+                              -> Eff es [(StationInformation, StationOccupancy)]
 queryStationOccupancyBucketed emptyThresh fullThresh stationId startT endT =
   queryStationOccupancy emptyThresh fullThresh stationId
     (floorUtcToBucket   occupancyCacheBucket startT)
@@ -300,9 +300,9 @@ queryStationOccupancyBucketed emptyThresh fullThresh stationId startT endT =
 -- Intended for periodic invocation (cron / systemd timer) so the request
 -- path always hits the cache. The expensive 'stationOccupancyThreshE' CTE
 -- runs once per bucket here, off the request path.
-warmStationOccupancyAllStations :: (HasEnv env m, MonadCatch m)
+warmStationOccupancyAllStations :: Database :> es
                                 => Int32 -> Int32 -> UTCTime -> NominalDiffTime
-                                -> m ()
+                                -> Eff es ()
 warmStationOccupancyAllStations emptyThresh fullThresh anchorEnd spanSec = do
   let endBucket   = ceilingUtcToBucket occupancyCacheBucket anchorEnd
       startBucket = floorUtcToBucket   occupancyCacheBucket (addUTCTime (negate spanSec) anchorEnd)
