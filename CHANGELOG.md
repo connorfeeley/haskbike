@@ -217,3 +217,16 @@
 
 * Server
   * Tweak index page style to align content in the center with a maximum width.
+
+## 5.0.0 -- 2026-12-15
+
+* Effects
+  * Replace monolithic `AppM`/`ServerAppM`/`HasEnv` monad stack with `effectful` (`Log`, `Database`, `GbfsClient`, `Concurrent`, `Reader`, `Error`, `IOE`).
+  * Remove legacy `Haskbike.AppEnv`, `Haskbike.ServerEnv`, and unused dependencies.
+* REPL
+  * Add `haskbike-repl` package (`Haskbike.REPL`) with session and one-shot runners plus relocated exploratory/maintenance helpers.
+* Client & Database
+  * Add `NOT_IN_SERVICE` to `StationStatusString` and `BeamStationStatusString`.
+  * Add `MetroBase`, `MetroConnected`, and `Trailer` vehicle types.
+  * Add sequential `V007` database migration adding `vehicle_types_available_metro_base`, `vehicle_types_available_metro_connected`, and `vehicle_types_available_trailer` to `station_status` and `station_status_changes`.
+  * Exclude `Trailer` events from bicycle docking/undocking totals.
