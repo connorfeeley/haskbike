@@ -17,7 +17,6 @@ import           Haskbike.API.StationStatus
 import           Haskbike.API.SystemInformation
 import           Haskbike.API.SystemPricingPlan
 import           Haskbike.API.SystemRegion
-import           Haskbike.API.VehicleType        ( TorontoVehicleType )
 import           Haskbike.API.VehicleTypeFull
 
 import           Test.Tasty
@@ -77,10 +76,11 @@ systemPricingPlans                     = testCase "Decode system pricing plans" 
 -- Uses [minBound..maxBound] so adding a constructor without updating the JSON
 -- instances will surface here rather than as a live-API decode failure.
 vehicleTypeRoundtrip = testCase "TorontoVehicleType roundtrip (all constructors)" $
-  forM_ [minBound..maxBound :: TorontoVehicleType] $ \vt ->
+  forM_ [minBound..maxBound :: TorontoVehicleType] $ \vt -> do
     case eitherDecode (encode vt) of
       Left err      -> assertFailure $ "Failed to decode " ++ show vt ++ ": " ++ err
       Right decoded -> assertEqual ("Roundtrip for " ++ show vt) vt decoded
+    assertEqual ("Read/Show roundtrip for " ++ show vt) vt (read (show vt))
 
 stationStatusStringRoundtrip = testCase "StationStatusString JSON and Read/Show roundtrip (all constructors)" $
   forM_ [minBound..maxBound :: StationStatusString] $ \st -> do

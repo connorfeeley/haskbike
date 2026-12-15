@@ -32,27 +32,33 @@ instance FromJSON VehicleType where
     <*> v .: "count"
 
 data TorontoVehicleType where
-  Fit    :: TorontoVehicleType
-  Boost  :: TorontoVehicleType
-  Iconic :: TorontoVehicleType
-  EFit   :: TorontoVehicleType
-  EFitG5 :: TorontoVehicleType
-  CHLOE  :: TorontoVehicleType
-  Cosmo  :: TorontoVehicleType
-  Astro  :: TorontoVehicleType
-  Metro  :: TorontoVehicleType
+  Fit            :: TorontoVehicleType
+  Boost          :: TorontoVehicleType
+  Iconic         :: TorontoVehicleType
+  EFit           :: TorontoVehicleType
+  EFitG5         :: TorontoVehicleType
+  CHLOE          :: TorontoVehicleType
+  Cosmo          :: TorontoVehicleType
+  Astro          :: TorontoVehicleType
+  Metro          :: TorontoVehicleType
+  MetroBase      :: TorontoVehicleType
+  MetroConnected :: TorontoVehicleType
+  Trailer        :: TorontoVehicleType
   deriving (Generic, Eq, Ord, Enum, Bounded)
 
 instance Show TorontoVehicleType where
-  show Fit    = "FIT"
-  show Boost  = "BOOST"
-  show Iconic = "ICONIC"
-  show EFit   = "EFIT"
-  show EFitG5 = "EFIT G5"
-  show CHLOE  = "CHLOE"
-  show Cosmo  = "COSMO"
-  show Astro  = "ASTRO"
-  show Metro  = "METRO"
+  show Fit            = "FIT"
+  show Boost          = "BOOST"
+  show Iconic         = "ICONIC"
+  show EFit           = "EFIT"
+  show EFitG5         = "EFIT G5"
+  show CHLOE          = "CHLOE"
+  show Cosmo          = "COSMO"
+  show Astro          = "ASTRO"
+  show Metro          = "METRO"
+  show MetroBase      = "METRO_BASE"
+  show MetroConnected = "METRO_CONNECTED"
+  show Trailer        = "TRAILER"
 
 -- | Read instance for 'TorontoVehicleType' (case-insensitive).
 instance Read TorontoVehicleType where
@@ -60,40 +66,49 @@ instance Read TorontoVehicleType where
     where
     parser :: Parser [(TorontoVehicleType, String)]
     parser = choice
-      [ string "FIT"      $> [(Fit,    "")]
-      , string "BOOST"    $> [(Boost,  "")]
-      , string "ICONIC"   $> [(Iconic, "")]
-      , string "EFIT G5"  $> [(EFitG5, "")]
-      , string "EFIT"     $> [(EFit,   "")]
-      , string "CHLOE"    $> [(CHLOE,  "")]
-      , string "COSMO"    $> [(Cosmo,  "")]
-      , string "ASTRO"    $> [(Astro,  "")]
-      , string "METRO"    $> [(Metro,  "")]
+      [ string "FIT"             $> [(Fit,            "")]
+      , string "BOOST"           $> [(Boost,          "")]
+      , string "ICONIC"          $> [(Iconic,         "")]
+      , string "EFIT G5"         $> [(EFitG5,         "")]
+      , string "EFIT"            $> [(EFit,           "")]
+      , string "CHLOE"           $> [(CHLOE,          "")]
+      , string "COSMO"           $> [(Cosmo,          "")]
+      , string "ASTRO"           $> [(Astro,          "")]
+      , string "METRO_BASE"      $> [(MetroBase,      "")]
+      , string "METRO_CONNECTED" $> [(MetroConnected, "")]
+      , string "METRO"           $> [(Metro,          "")]
+      , string "TRAILER"         $> [(Trailer,        "")]
       ]
 
 instance ToJSON TorontoVehicleType where
-  toJSON Fit    = String (T.pack "FIT")
-  toJSON Boost  = String (T.pack "BOOST")
-  toJSON Iconic = String (T.pack "ICONIC")
-  toJSON EFit   = String (T.pack "EFIT")
-  toJSON EFitG5 = String (T.pack "EFIT G5")
-  toJSON CHLOE  = String (T.pack "CHLOE")
-  toJSON Cosmo  = String (T.pack "COSMO")
-  toJSON Astro  = String (T.pack "ASTRO")
-  toJSON Metro  = String (T.pack "METRO")
+  toJSON Fit            = String (T.pack "FIT")
+  toJSON Boost          = String (T.pack "BOOST")
+  toJSON Iconic         = String (T.pack "ICONIC")
+  toJSON EFit           = String (T.pack "EFIT")
+  toJSON EFitG5         = String (T.pack "EFIT G5")
+  toJSON CHLOE          = String (T.pack "CHLOE")
+  toJSON Cosmo          = String (T.pack "COSMO")
+  toJSON Astro          = String (T.pack "ASTRO")
+  toJSON Metro          = String (T.pack "METRO")
+  toJSON MetroBase      = String (T.pack "METRO_BASE")
+  toJSON MetroConnected = String (T.pack "METRO_CONNECTED")
+  toJSON Trailer        = String (T.pack "TRAILER")
 
 instance FromJSON TorontoVehicleType where
   parseJSON = withText "TorontoVehicleType" $ \t -> case t of
-     "FIT"     -> return Fit
-     "BOOST"   -> return Boost
-     "ICONIC"  -> return Iconic
-     "EFIT"    -> return EFit
-     "EFIT G5" -> return EFitG5
-     "CHLOE"   -> return CHLOE
-     "COSMO"   -> return Cosmo
-     "ASTRO"   -> return Astro
-     "METRO"   -> return Metro
-     _         -> fail ("Invalid TorontoVehicleType: " ++ show t)
+     "FIT"             -> return Fit
+     "BOOST"           -> return Boost
+     "ICONIC"          -> return Iconic
+     "EFIT"            -> return EFit
+     "EFIT G5"         -> return EFitG5
+     "CHLOE"           -> return CHLOE
+     "COSMO"           -> return Cosmo
+     "ASTRO"           -> return Astro
+     "METRO"           -> return Metro
+     "METRO_BASE"      -> return MetroBase
+     "METRO_CONNECTED" -> return MetroConnected
+     "TRAILER"         -> return Trailer
+     _                 -> fail ("Invalid TorontoVehicleType: " ++ show t)
 
 -- | List of 'VehicleType' to Map.
 listToMap :: [VehicleType] -> Map.Map TorontoVehicleType VehicleType

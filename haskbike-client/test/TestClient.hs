@@ -7,8 +7,6 @@ module TestClient
 import           Control.Exception   ( SomeException, try )
 import           Control.Monad       ( void )
 
-import           Data.Either         ( isRight )
-
 import           Haskbike.API.Client
 
 import           Prelude             hiding ( log, unwords )
@@ -21,8 +19,8 @@ import           Test.Tasty.HUnit
 Check that the result of decoding the query response was successful.
 This has the side-effect of forcing the evaluation of the response.
 -}
-checkResponse :: Either a b -> Assertion
-checkResponse = assertBool "Response decoding failed" . isRight
+checkResponse :: Show a => Either a b -> Assertion
+checkResponse = either (assertFailure . show) (const (pure ()))
 
 
 -- | Mark a test as expected to fail.
