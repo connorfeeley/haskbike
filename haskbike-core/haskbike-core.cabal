@@ -91,6 +91,7 @@ library
                     , Text.Pretty.Simple.Extras
 
                     , Haskbike.AppEnv
+                    , Haskbike.Effects.Log
                     , Haskbike.TimeInterval
                     , Haskbike.Version
                     
@@ -106,6 +107,7 @@ library
     -- Other library packages from which modules are imported.
     build-depends:  base
                   , co-log
+                  , effectful
                   , exceptions
                   , githash
                   , mtl
