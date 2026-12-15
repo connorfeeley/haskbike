@@ -17,17 +17,16 @@ module TestOperations
      , unit_stationEmptyTimeExported
      ) where
 
-import           Control.Monad.Catch                           ( MonadCatch )
-
 import           Data.Fixed                                    ( Pico )
 import           Data.Int                                      ( Int32 )
 import           Data.Time
 
-import           Database.Beam
+import           Database.Beam                                 hiding ( Database )
+
+import           Effectful
 
 import qualified Haskbike.API.StationStatus                    as AT
 import           Haskbike.API.Utils
-import           Haskbike.AppEnv
 import           Haskbike.Database.Operations
 import           Haskbike.Database.Operations.Factors
 import           Haskbike.Database.Operations.StationOccupancy
@@ -35,10 +34,10 @@ import           Haskbike.Database.StatusVariationQuery
 import           Haskbike.Database.Tables.StationInformation
 import           Haskbike.Database.Tables.StationOccupancy
 import           Haskbike.Database.Test.Utils
+import           Haskbike.Effects.Database                     ( Database )
+import           Haskbike.Effects.Log                          ( Log )
 
 import           Test.Tasty.HUnit
-
-import           UnliftIO
 
 
 -- * Test units.
@@ -166,8 +165,8 @@ unit_stationEmptyTime = withTempDbM Silent setupTestDatabase $ do
 toDuration :: Pico -> CalendarDiffTime
 toDuration = calendarTimeTime . secondsToNominalDiffTime
 
-check :: (HasEnv env m, MonadIO m, MonadFail m, MonadUnliftIO m, MonadCatch m)
-      => DayOfMonth -> Maybe CalendarDiffTime -> m ()
+check :: (Database :> es, Log :> es, IOE :> es)
+      => DayOfMonth -> Maybe CalendarDiffTime -> Eff es ()
 check d expected = do
   empty <- queryStationOccupancy 0 0 (Nothing :: Maybe Int32)
     (UTCTime (fromGregorian 2023 01 d)      (timeOfDayToTime (TimeOfDay 0 0 0)))

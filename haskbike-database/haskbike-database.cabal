@@ -160,10 +160,8 @@ library
                     , haskbike-client
 
                     , bytestring
-                    , co-log
                     , containers
                     , effectful
-                    , exceptions
                     , attoparsec
                     , resource-pool >= 0.4.0.0
                     , text
@@ -184,7 +182,6 @@ library
 
                     , tasty-hunit
 
-                    , http-client
                     , resource-pool >= 0.4.0.0
                     , either
 
@@ -240,10 +237,10 @@ test-suite haskbike-database-test
                     , beam-core
                     , beam-postgres
                     , containers
+                    , effectful
                     , lens
                     , time
                     , unliftio
-                    , exceptions
 
     build-tool-depends: tasty-discover:tasty-discover
 
@@ -268,8 +265,8 @@ benchmark haskbike-database-bench
                     , haskbike-database
                     , beam-core
                     , beam-postgres
+                    , effectful
                     , time
-                    , exceptions
                     , aeson
                     , bytestring
                     , zstd
