@@ -9,6 +9,7 @@ module Haskbike.Server.Routes.Components
      , componentsRoutesLinks
      ) where
 
+import           Data.Text                                               ( Text )
 import           Data.Time
 
 import           GHC.Generics                                            ( Generic )
@@ -40,30 +41,30 @@ data EventsComponentAPI mode where
           :> QueryParam "station-id" Int
           :> QueryParam "start-time" LocalTime
           :> QueryParam "end-time" LocalTime
-          :> Get '[HTML] DockingHeader
+          :> Get '[HTML] (Headers '[Header "Cache-Control" Text] DockingHeader)
     , chargingEventsHeader :: mode :-
       "events"
         :> "charging"
           :> QueryParam "station-id" Int
           :> QueryParam "start-time" LocalTime
           :> QueryParam "end-time" LocalTime
-          :> Get '[HTML] ChargingHeader
+          :> Get '[HTML] (Headers '[Header "Cache-Control" Text] ChargingHeader)
     , chargingInfrastructureHeader :: mode :-
       "system-status"
         :> "charging-infrastructure"
           :> QueryParam "time" LocalTime
-          :> Get '[HTML] ChargingInfrastructureHeader
+          :> Get '[HTML] (Headers '[Header "Cache-Control" Text] ChargingInfrastructureHeader)
     , performanceHeader :: mode :-
       "station-status"
         :> "performance"
           :> Capture "station-id" Int
           :> QueryParam "start-time" LocalTime
           :> QueryParam "end-time" LocalTime
-          :> Get '[HTML] PerformanceData
+          :> Get '[HTML] (Headers '[Header "Cache-Control" Text] PerformanceData)
     , latestQueries :: mode :-
       "latest-queries"
           :> QueryParam "time" LocalTime
-          :> Get '[HTML] LatestQueries
+          :> Get '[HTML] (Headers '[Header "Cache-Control" Text] LatestQueries)
     , queryHistory :: mode :-
       "query-history"
           :> QueryParam "endpoint"   EndpointQueried

@@ -18,6 +18,7 @@ import           Effectful.Reader.Static             ( Reader )
 import           Haskbike.Effects.Database           ( Database )
 import           Haskbike.Effects.Log                ( Log )
 import           Haskbike.Server.Cache.ChargingInfra ( ChargingInfraCache, newChargingInfraCache )
+import           Haskbike.Server.Cache.ServerCaches  ( ServerCaches )
 import           Haskbike.Server.ExternalAssets      ( ExternalAssetLocation (..) )
 
 import qualified Servant                             as S
@@ -36,6 +37,7 @@ data ServerConfig = ServerConfig
 type ServerEffects =
   '[ Error S.ServerError
    , Reader ServerConfig
+   , Reader ServerCaches
    , Reader TimeZone
    , Database
    , Log

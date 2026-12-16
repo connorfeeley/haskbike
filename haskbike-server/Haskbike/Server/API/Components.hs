@@ -33,6 +33,9 @@ import qualified Haskbike.Database.Tables.StationOccupancy               as DB
 import           Haskbike.Effects.Database                               ( Database )
 import           Haskbike.Effects.Log                                    ( Log, logDebug )
 import           Haskbike.Server.Cache.ChargingInfra                     ( lookupOrFillChargingInfra )
+import           Haskbike.Server.Cache.ServerCaches                      ( ServerCaches (..) )
+import           Haskbike.Server.Cache.TTL                               ( cacheControlForRange, cacheControlLive,
+                                                                           lookupOrFill )
 import           Haskbike.Server.Components.ChargingHeader
 import           Haskbike.Server.Components.ChargingInfrastructureHeader
 import           Haskbike.Server.Components.DockingHeader
@@ -46,12 +49,12 @@ import           Haskbike.ServerConfig                                   ( Serve
 import           Servant                                                 hiding ( throwError, (:>) )
 import           Servant.Server.Generic                                  ( AsServerT )
 
-componentsHandler :: (Database :> es, Log :> es, Reader ServerConfig :> es, Reader TimeZone :> es, Error ServerError :> es, Concurrent :> es, IOE :> es)
+componentsHandler :: (Database :> es, Log :> es, Reader ServerConfig :> es, Reader ServerCaches :> es, Reader TimeZone :> es, Error ServerError :> es, Concurrent :> es, IOE :> es)
                   => ComponentsAPI (AsServerT (Eff es))
 componentsHandler =
   ComponentsAPI { eventsComponents = eventsComponentHandler }
 
-eventsComponentHandler :: (Database :> es, Log :> es, Reader ServerConfig :> es, Reader TimeZone :> es, Error ServerError :> es, Concurrent :> es, IOE :> es)
+eventsComponentHandler :: (Database :> es, Log :> es, Reader ServerConfig :> es, Reader ServerCaches :> es, Reader TimeZone :> es, Error ServerError :> es, Concurrent :> es, IOE :> es)
                        => EventsComponentAPI (AsServerT (Eff es))
 eventsComponentHandler = EventsComponentAPI
   { dockingEventsHeader          = dockingsHeader
@@ -63,7 +66,8 @@ eventsComponentHandler = EventsComponentAPI
   }
 
 dockingsHeader :: (Database :> es, Log :> es, Reader TimeZone :> es, IOE :> es)
-               => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> Eff es DockingHeader
+               => Maybe Int -> Maybe LocalTime -> Maybe LocalTime
+               -> Eff es (Headers '[Header "Cache-Control" T.Text] DockingHeader)
 dockingsHeader stationId startTime endTime = do
   tz <- ask @TimeZone
   currentUtc <- liftIO getCurrentTime
@@ -77,11 +81,14 @@ dockingsHeader stationId startTime endTime = do
   let variation = StatusVariationQuery (fromIntegral <$> stationId) [ EarliestTime (localTimeToUTC tz earliest)
                                                                     , LatestTime   (localTimeToUTC tz latest)
                                                                     ]
+  -- TODO(integrate-sql-fixer): when stationId == Nothing, switch to
+  -- 'queryDockingEventsTotal variation' to skip the station_information join.
   events <- queryDockingEventsCount variation
-  pure $ DockingHeader events
+  pure $ addHeader (cacheControlForRange currentUtc (localTimeToUTC tz <$> endTime)) (DockingHeader events)
 
 chargingsHeader :: (Database :> es, Log :> es, Reader TimeZone :> es, IOE :> es)
-                => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> Eff es ChargingHeader
+                => Maybe Int -> Maybe LocalTime -> Maybe LocalTime
+                -> Eff es (Headers '[Header "Cache-Control" T.Text] ChargingHeader)
 chargingsHeader stationId startTime endTime = do
   tz <- ask @TimeZone
   currentUtc <- liftIO getCurrentTime
@@ -95,33 +102,36 @@ chargingsHeader stationId startTime endTime = do
   let variation = StatusVariationQuery (fromIntegral <$> stationId) [ EarliestTime (localTimeToUTC tz earliest)
                                                                     , LatestTime   (localTimeToUTC tz latest)
                                                                     ]
+  -- TODO(integrate-sql-fixer): when stationId == Nothing, switch to
+  -- 'queryChargingEventsTotal variation' to skip the station_information join.
   chargings <- queryChargingEventsCount variation
 
-  pure $ ChargingHeader chargings
+  pure $ addHeader (cacheControlForRange currentUtc (localTimeToUTC tz <$> endTime)) (ChargingHeader chargings)
 
 chargingInfrastructureHeaderHandler :: (Database :> es, Reader ServerConfig :> es, Reader TimeZone :> es, Error ServerError :> es, IOE :> es)
-                                    => Maybe LocalTime -> Eff es ChargingInfrastructureHeader
+                                    => Maybe LocalTime
+                                    -> Eff es (Headers '[Header "Cache-Control" T.Text] ChargingInfrastructureHeader)
 chargingInfrastructureHeaderHandler t = do
   tz <- ask @TimeZone
   currentUtc <- liftIO getCurrentTime
 
-  -- Query charging infrastructure at given time, via the in-memory
-  -- TTL cache. Concurrent users hitting "now" collide on the same
-  -- 5-minute bucketed key, so the ~600 ms SQL runs once per bucket
-  -- instead of once per request.
+  -- Query charging infrastructure at given time via the bounded single-flight
+  -- TTL cache. Concurrent users hitting "now" coalesce on the same 5-minute
+  -- bucketed key, and historical ?time= queries cannot evict the hot entry.
   ref <- asks serverChargingInfraCache
   infra <- lookupOrFillChargingInfra ref (maybe currentUtc (localTimeToUTC tz) t)
 
   case infra of
     Just (eStationCnt, eDockCnt) ->
-      pure $ ChargingInfrastructureHeader  { chargingStationCount = fromIntegral eStationCnt
-                                           , chargingDockCount    = fromIntegral eDockCnt
-                                           }
+      pure $ addHeader (cacheControlForRange currentUtc (localTimeToUTC tz <$> t)) $
+        ChargingInfrastructureHeader { chargingStationCount = fromIntegral eStationCnt
+                                     , chargingDockCount    = fromIntegral eDockCnt
+                                     }
     _ ->  throwError err500 { errBody = "Unable to calculate charging infrastructure counts." }
 
 performanceHeaderHandler :: (Database :> es, Log :> es, Reader TimeZone :> es, Error ServerError :> es, Concurrent :> es, IOE :> es)
                          => Int -> Maybe LocalTime -> Maybe LocalTime
-                         -> Eff es PerformanceData
+                         -> Eff es (Headers '[Header "Cache-Control" T.Text] PerformanceData)
 performanceHeaderHandler stationId startTime endTime = do
   tz <- ask @TimeZone
   currentUtc <- liftIO getCurrentTime
@@ -137,7 +147,8 @@ performanceHeaderHandler stationId startTime endTime = do
         ])
     (queryStationOccupancyBucketed 0 0 stationId' (localTimeToUTC tz (earliestTime range)) (localTimeToUTC tz (latestTime range)))
 
-  mapPerformanceResult (listToMaybe statusIntegrals) (listToMaybe emptyFullTups)
+  perf <- mapPerformanceResult (listToMaybe statusIntegrals) (listToMaybe emptyFullTups)
+  pure $ addHeader (cacheControlForRange currentUtc (localTimeToUTC tz <$> endTime)) perf
   where
     stationId' :: Maybe Int32
     stationId' = (Just . fromIntegral) stationId
@@ -154,12 +165,14 @@ mapPerformanceResult (Just integrals) (Just emptyFullTups) = pure $ integralToPe
 mapPerformanceResult _                _                    = throwError err500 { errBody = "No occupancy data found." }
 
 
-latestQueriesHandler :: (Database :> es, Reader TimeZone :> es)
+latestQueriesHandler :: (Database :> es, Reader ServerCaches :> es, Reader TimeZone :> es, IOE :> es)
                      => Maybe LocalTime
-                     -> Eff es LatestQueries
+                     -> Eff es (Headers '[Header "Cache-Control" T.Text] LatestQueries)
 latestQueriesHandler _t = do
   tz <- ask @TimeZone
-  latestQueryLogsToMap tz <$> queryLatestQueryLogs
+  cache <- asks scLatestQueries
+  res <- lookupOrFill cache () (latestQueryLogsToMap tz <$> queryLatestQueryLogs)
+  pure $ addHeader cacheControlLive res
 
 queryHistoryHandler :: Log :> es
                     => Maybe EndpointQueried

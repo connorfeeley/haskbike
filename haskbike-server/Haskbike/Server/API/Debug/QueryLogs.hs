@@ -41,6 +41,9 @@ queryLogsHistoryApiHandler = QueryLogsHistoryAPI
 
 
 -- Generic handler for querying query history.
+-- TODO(integrate-sql-fixer): switch 'queryHistory ep' to
+-- 'queryHistoryBetween ep (localTimeToUTC tz <$> startTime) (localTimeToUTC tz <$> endTime)'
+-- once sql-fixer's branch is merged.
 queryHistoryHandler :: (Database :> es, Log :> es, Reader TimeZone :> es)
                     => Maybe EndpointQueried -> Maybe LocalTime -> Maybe LocalTime
                     -> Eff es Value

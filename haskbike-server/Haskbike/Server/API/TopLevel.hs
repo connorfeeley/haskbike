@@ -21,6 +21,7 @@ import           Haskbike.Server.API.Data
 import           Haskbike.Server.API.Debug
 import           Haskbike.Server.API.Static
 import           Haskbike.Server.API.Visualization
+import           Haskbike.Server.Cache.ServerCaches   ( ServerCaches )
 import           Haskbike.Server.Page.IndexPage
 import           Haskbike.Server.Page.SideMenu
 import           Haskbike.Server.RobotsTXT
@@ -33,7 +34,7 @@ import           Servant.Server.Generic
 
 
 -- | The API handlers.
-server :: (Database :> es, Log :> es, Reader ServerConfig :> es, Reader TimeZone :> es, Error ServerError :> es, Concurrent :> es, IOE :> es)
+server :: (Database :> es, Log :> es, Reader ServerConfig :> es, Reader ServerCaches :> es, Reader TimeZone :> es, Error ServerError :> es, Concurrent :> es, IOE :> es)
        => API (AsServerT (Eff es))
 server = API { parentDebugApi   = parentDebugApiHandler
              , homePage         = homePageHandler

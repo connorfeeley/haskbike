@@ -29,6 +29,8 @@ import qualified Haskbike.Database.Tables.StationOccupancy       as DB
 import           Haskbike.Database.Tables.StationStatus
 import           Haskbike.Effects.Database                       ( Database )
 import           Haskbike.Effects.Log                            ( Log, logInfo )
+import           Haskbike.Server.Cache.ServerCaches              ( ServerCaches (..) )
+import           Haskbike.Server.Cache.TTL                       ( lookupOrFill )
 import           Haskbike.Server.Page.List.StationList
 import           Haskbike.Server.Page.PerformanceCSV
 import           Haskbike.Server.Page.QueryHistory               ( QueryHistoryComponent (QueryHistoryComponent),
@@ -50,13 +52,13 @@ import           Servant.Server.Generic
 
 -- * Handlers.
 
-visualizationHandler :: (Database :> es, Log :> es, Reader ServerConfig :> es, Reader TimeZone :> es, Error ServerError :> es, IOE :> es)
+visualizationHandler :: (Database :> es, Log :> es, Reader ServerConfig :> es, Reader ServerCaches :> es, Reader TimeZone :> es, Error ServerError :> es, IOE :> es)
                      => VisualizationAPI (AsServerT (Eff es))
 visualizationHandler = VisualizationAPI
   { visualization = visualizationRoutesHandler
   }
 
-visualizationRoutesHandler :: (Database :> es, Log :> es, Reader ServerConfig :> es, Reader TimeZone :> es, Error ServerError :> es, IOE :> es)
+visualizationRoutesHandler :: (Database :> es, Log :> es, Reader ServerConfig :> es, Reader ServerCaches :> es, Reader TimeZone :> es, Error ServerError :> es, IOE :> es)
                            => VisualizationRoutesAPI (AsServerT (Eff es))
 visualizationRoutesHandler = VisualizationRoutesAPI
   { pageForStation       = stationStatusVisualizationPage
@@ -99,47 +101,55 @@ stationStatusVisualizationPage Nothing _ _ =
 
 
 -- | Create the system status visualization page record.
-systemStatusVisualizationPage :: (Database :> es, Reader ServerConfig :> es, Reader TimeZone :> es, IOE :> es)
+systemStatusVisualizationPage :: (Database :> es, Reader ServerConfig :> es, Reader ServerCaches :> es, Reader TimeZone :> es, IOE :> es)
                               => Maybe LocalTime -> Maybe LocalTime
                               -> Eff es (PureSideMenu SystemStatusVisualizationPage)
 systemStatusVisualizationPage startTime endTime = do
   tz <- ask @TimeZone
   currentUtc <- liftIO getCurrentTime
 
-  let latest    = maybe currentUtc (localTimeToUTC tz) endTime
-  let earliest  = hourBefore latest -- TODO: hour before?
-  let increment = minsPerHourlyInterval 4 -- 15 minutes
+  let fetchSnapshot targetUtc = do
+        let earliest  = hourBefore targetUtc
+            increment = minsPerHourlyInterval 4 -- 15 minutes
+        -- TODO(integrate-sql-fixer): when endTime == Nothing, switch to
+        -- 'queryCurrentSystemStatusSnapshot' (single station_lookup query).
+        systemStatus <- querySystemStatusAtRange earliest targetUtc increment
+        pure $ (fromMaybe def . listToMaybe . reverse . map systemStatusInfo) systemStatus
 
-  -- TODO: querySystemStatusAtTime should probably just return this type directly.
-  systemStatus <- querySystemStatusAtRange earliest latest increment
-  let systemStatusInfo st =
-        let bikeTypes = st ^. _6 in
-        SystemStatusVisualizationInfo
-        { sysStatVisInfNumStations   = 0
-        , sysStatVisInfNumBikesAvail = st ^. _2 & fromIntegral
-        , sysStatVisInfNumBikesDisab = st ^. _3 & fromIntegral
-        , sysStatVisInfNumDocksAvail = st ^. _4 & fromIntegral
-        , sysStatVisInfNumDocksDisab = st ^. _5 & fromIntegral
-        , sysStatVisInfNumBoost      = fromIntegral (_availableBoost  bikeTypes)
-        , sysStatVisInfNumIconic     = fromIntegral (_availableIconic bikeTypes)
-        , sysStatVisInfNumEfit       = fromIntegral (_availableEfit   bikeTypes)
-        , sysStatVisInfNumEfitG5     = fromIntegral (_availableEfitG5 bikeTypes)
-        , sysStatVisInfNumChloe      = fromIntegral (_availableChloe  bikeTypes)
-        , sysStatVisInfNumCosmo      = fromIntegral (_availableCosmo  bikeTypes)
-        , sysStatVisInfNumAstro      = fromIntegral (_availableAstro  bikeTypes)
-        , sysStatVisInfNumMetro      = fromIntegral (_availableMetro  bikeTypes)
-        }
+  latestSnapshot <- case endTime of
+    Nothing -> do
+      cache <- asks scSystemStatusNow
+      lookupOrFill cache () (liftIO getCurrentTime >>= fetchSnapshot)
+    Just lt -> fetchSnapshot (localTimeToUTC tz lt)
 
   assetsLocation <- asks serverAssets
   sideMenu $
     SystemStatusVisualizationPage { _systemStatusVisPageTimeRange      = TimePair startTime endTime tz currentUtc
                                   , _systemStatusVisPageTimeZone       = tz
                                   , _systemStatusVisPageCurrentUtc     = currentUtc
-                                  , _systemStatusVisPageInfo           = (fromMaybe def . listToMaybe . reverse . map systemStatusInfo) systemStatus -- use the latest value
+                                  , _systemStatusVisPageInfo           = latestSnapshot
                                   , _systemStatusVisPageDataLink       = fieldLink dataForStation Nothing startTime endTime
                                   , _systemStatusVisPageStaticLink     = fieldLink staticApi
                                   , _systemStatusVisPageExternalAssets = assetsLocation
                                   }
+  where
+    systemStatusInfo st =
+      let bikeTypes = st ^. _6 in
+      SystemStatusVisualizationInfo
+      { sysStatVisInfNumStations   = 0
+      , sysStatVisInfNumBikesAvail = st ^. _2 & fromIntegral
+      , sysStatVisInfNumBikesDisab = st ^. _3 & fromIntegral
+      , sysStatVisInfNumDocksAvail = st ^. _4 & fromIntegral
+      , sysStatVisInfNumDocksDisab = st ^. _5 & fromIntegral
+      , sysStatVisInfNumBoost      = fromIntegral (_availableBoost  bikeTypes)
+      , sysStatVisInfNumIconic     = fromIntegral (_availableIconic bikeTypes)
+      , sysStatVisInfNumEfit       = fromIntegral (_availableEfit   bikeTypes)
+      , sysStatVisInfNumEfitG5     = fromIntegral (_availableEfitG5 bikeTypes)
+      , sysStatVisInfNumChloe      = fromIntegral (_availableChloe  bikeTypes)
+      , sysStatVisInfNumCosmo      = fromIntegral (_availableCosmo  bikeTypes)
+      , sysStatVisInfNumAstro      = fromIntegral (_availableAstro  bikeTypes)
+      , sysStatVisInfNumMetro      = fromIntegral (_availableMetro  bikeTypes)
+      }
 
 -- | Display a list of stations.
 stationListPageHandler :: (Log :> es, Reader ServerConfig :> es)
@@ -188,7 +198,11 @@ stationMapPageHandler selectedId endTime = do
     , _stationMapStatusBaseLink = pageForStation (visualization visualizationRoutesLinks) Nothing Nothing Nothing
     }
 
--- | Create the system status visualization page record.
+-- | Create the system information visualization page record.
+--
+-- Defaults omitted time bounds to a rolling 30-day window so the Vega data
+-- fetch hits the indexed bounded @queryLatestSystemInfoBetweenE@ path instead
+-- of triggering an unbounded all-time full-table scan.
 systemInfoVisualizationPage :: (Reader ServerConfig :> es, Reader TimeZone :> es, IOE :> es)
                             => Maybe LocalTime -> Maybe LocalTime
                             -> Eff es (PureSideMenu SystemInfoVisualizationPage)
@@ -196,13 +210,16 @@ systemInfoVisualizationPage startTime endTime = do
   tz <- ask @TimeZone
   currentUtc <- liftIO getCurrentTime
 
+  let boundedEnd   = fromMaybe (utcToLocalTime tz currentUtc) endTime
+      boundedStart = fromMaybe (utcToLocalTime tz (addUTCTime (-30 * 24 * 3600) (localTimeToUTC tz boundedEnd))) startTime
+
   assetsLocation <- asks serverAssets
   sideMenu $
     SystemInfoVisualizationPage
-    { _sysInfoVisPageTimeRange      = TimePair startTime endTime tz currentUtc
+    { _sysInfoVisPageTimeRange      = TimePair (Just boundedStart) (Just boundedEnd) tz currentUtc
     , _sysInfoVisPageTimeZone       = tz
     , _sysInfoVisPageCurrentUtc     = currentUtc
-    , _sysInfoVisPageDataLink       = fieldLink systemInfoData startTime endTime
+    , _sysInfoVisPageDataLink       = fieldLink systemInfoData (Just boundedStart) (Just boundedEnd)
     , _sysInfoVisPageStaticLink     = fieldLink staticApi
     , _sysInfoVisPageSysStatusLink  = fieldLink systemStatus Nothing Nothing
     , _sysInfoVisPageExternalAssets = assetsLocation

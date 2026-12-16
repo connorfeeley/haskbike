@@ -101,8 +101,7 @@ data ShowVegaActions = ShowActions | HideActions
 -- | JSON configuration passed to Vega-Embed.
 vegaEmbedCfg :: ShowVegaActions -> Maybe Value
 vegaEmbedCfg showActions =
-  Just (toJSON (object [ ("logLevel", "4")
-                        , ("$schema", "/static/js/vega/schema/vega-lite/v4.json")
+  Just (toJSON (object [ ("$schema", "/static/js/vega/schema/vega-lite/v4.json")
                         , ("actions", actionToBool showActions)
                         , ("scaleFactor", Number 10)
                         ]))

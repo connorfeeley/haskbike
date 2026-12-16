@@ -12,49 +12,46 @@ module Haskbike.Server
      ) where
 
 
-import           Control.Conditional                       ( condM )
-import           Control.Monad.Except                      ( ExceptT (..) )
+import           Control.Conditional                 ( condM )
+import           Control.Monad.Except                ( ExceptT (..) )
 
 import           Data.Aeson
-import qualified Data.ByteString.Builder                   as Builder
-import           Data.Data                                 ( Proxy (..) )
-import           Data.Default                              ( def )
-import           Data.Function                             ( (&) )
-import           Data.Pool                                 ( Pool )
-import           Data.String.Conversions                   ( cs )
-import qualified Data.String.Conversions.Monomorphic       as SCM
-import qualified Data.Text                                 as T
-import           Data.Time                                 ( TimeZone )
+import qualified Data.ByteString.Builder             as Builder
+import           Data.Data                           ( Proxy (..) )
+import           Data.Function                       ( (&) )
+import           Data.Pool                           ( Pool )
+import           Data.String.Conversions             ( cs )
+import qualified Data.String.Conversions.Monomorphic as SCM
+import qualified Data.Text                           as T
+import           Data.Time                           ( TimeZone )
 
-import           Database.Beam.Postgres                    ( Connection )
+import           Database.Beam.Postgres              ( Connection )
 
 import           Effectful
-import           Effectful.Concurrent                      ( runConcurrent )
-import           Effectful.Error.Static                    ( runErrorNoCallStack )
-import           Effectful.Reader.Static                   ( runReader )
+import           Effectful.Concurrent                ( runConcurrent )
+import           Effectful.Error.Static              ( runErrorNoCallStack )
+import           Effectful.Reader.Static             ( runReader )
 
-import           Haskbike.Effects.Database                 ( runDatabase )
-import           Haskbike.Effects.Log                      ( LogAction, Message, logError, runLogColog )
+import           Haskbike.Effects.Database           ( runDatabase )
+import           Haskbike.Effects.Log                ( LogAction, Message, logError, runLogColog )
 import           Haskbike.Server.API.TopLevel
-import           Haskbike.Server.Middleware.Timing         ( mkRequestTimingMiddleware )
+import           Haskbike.Server.Cache.ServerCaches  ( ServerCaches, newServerCaches )
+import           Haskbike.Server.Middleware.Timing   ( mkRequestTimingMiddleware )
 import           Haskbike.Server.Page.ErrorPage
 import           Haskbike.ServerConfig
 
 import           Lucid
 
-import qualified Network.HTTP.Types                        as H
+import qualified Network.HTTP.Types                  as H
 import           Network.Wai
-import           Network.Wai.Handler.Warp                  as Warp
-import           Network.Wai.Middleware.Gzip               ( GzipFiles (..), GzipSettings (..), defaultGzipSettings,
-                                                             gzip )
-import           Network.Wai.Middleware.RequestLogger
-import           Network.Wai.Middleware.RequestLogger.JSON
+import           Network.Wai.Handler.Warp            as Warp
+import           Network.Wai.Middleware.Gzip         ( GzipFiles (..), GzipSettings (..), defaultGzipSettings, gzip )
 
-import qualified Servant                                   as S
-import qualified Servant.API.ContentTypes                  as S
-import qualified Servant.Server.Generic                    as S
+import qualified Servant                             as S
+import qualified Servant.API.ContentTypes            as S
+import qualified Servant.Server.Generic              as S
 
-import           UnliftIO                                  ( Exception, SomeException, catch )
+import           UnliftIO                            ( Exception, SomeException, catch )
 
 
 serveVisualization :: ServerConfig
@@ -70,18 +67,14 @@ serveVisualization cfg tz logDb pool logAction = do
     , (pure True,                        pure id)
     ]
 
-  logger <- mkServerLogger
+  caches <- newServerCaches
   (_reqIdKey, timingM) <- mkRequestTimingMiddleware
 
   -- Run Warp/Wai server using specific settings.
-  -- Middleware order (outermost first): timing -> logger -> gzip -> app.
-  -- 'timingM' is outermost so its measurement covers the full handler time.
-  runSettings (serverSettings cfg) (timingM (logger (gzipM (serverApp cfg tz logDb pool logAction))))
-
-
--- | Log requests as JSON with response headers.
-mkServerLogger :: IO Middleware
-mkServerLogger = mkRequestLogger def { outputFormat = CustomOutputFormatWithDetailsAndHeaders formatAsJSONWithHeaders }
+  -- Middleware order (outermost first): timing -> gzip -> app.
+  -- 'timingM' provides structured JSON request logging + X-Request-Id
+  -- without duplicating wai-extra's RequestLogger.
+  runSettings (serverSettings cfg) (timingM (gzipM (serverApp cfg caches tz logDb pool logAction)))
 
 
 gzipSettings :: GzipSettings
@@ -110,18 +103,20 @@ onExceptionResponse email ex = do
 
 -- | Natural transformation between 'Eff ServerEffects' and Servant's 'Handler' monad.
 serverNt :: ServerConfig
+         -> ServerCaches
          -> TimeZone
          -> Bool
          -> Pool Connection
          -> LogAction IO Message
          -> Eff ServerEffects a
          -> S.Handler a
-serverNt cfg tz logDb pool logAction action = S.Handler . ExceptT $
+serverNt cfg caches tz logDb pool logAction action = S.Handler . ExceptT $
   runEff
     . runConcurrent
     . runLogColog logAction
     . runDatabase logDb pool
     . runReader tz
+    . runReader caches
     . runReader cfg
     $ runErrorNoCallStack @S.ServerError action `catch` \(ex :: SomeException) -> do
         logError $ "Caught unexpected exception: " <> T.pack (show ex)
@@ -163,6 +158,6 @@ customFormatter tr req err =
       , S.errHeaders = [("Content-Type", cs ctypeH)]
       }
 
-serverApp :: ServerConfig -> TimeZone -> Bool -> Pool Connection -> LogAction IO Message -> S.Application
-serverApp cfg tz logDb pool logAction =
-  S.genericServeTWithContext (serverNt cfg tz logDb pool logAction) server (customFormatters S.:. S.EmptyContext)
+serverApp :: ServerConfig -> ServerCaches -> TimeZone -> Bool -> Pool Connection -> LogAction IO Message -> S.Application
+serverApp cfg caches tz logDb pool logAction =
+  S.genericServeTWithContext (serverNt cfg caches tz logDb pool logAction) server (customFormatters S.:. S.EmptyContext)

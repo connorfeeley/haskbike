@@ -2,6 +2,7 @@
 
 module Haskbike.Server.Data.StationStatusVisualization
      ( StationStatusVisualization (..)
+     , dedupStationStatusVis
      , fromBeamStationStatusToVisJSON
      , generateJsonDataSource
      , generateJsonDataSourceFactor
@@ -11,6 +12,7 @@ module Haskbike.Server.Data.StationStatusVisualization
 import           Control.Lens                                hiding ( (.=) )
 
 import           Data.Aeson
+import qualified Data.Aeson.Encoding                         as E
 import qualified Data.Text                                   as T
 import           Data.Time
 import           Data.Time.Extras
@@ -36,21 +38,21 @@ import           TextShow                                    ( showt )
 
 -- | Type representing a the visualization data for a BikeShare station's status.
 data StationStatusVisualization where
-  StationStatusVisualization :: { _statusVisStationId       :: Maybe Int
-                                , _statusVisLastReported    :: UTCTime
-                                , _statusVisChargingStation :: Bool
-                                , _statusVisBikesAvailable  :: Int
-                                , _statusVisBikesDisabled   :: Int
-                                , _statusVisDocksAvailable  :: Int
-                                , _statusVisDocksDisabled   :: Int
-                                , _statusVisAvailableBoost  :: Int
-                                , _statusVisAvailableIconic :: Int
-                                , _statusVisAvailableEfit   :: Int
-                                , _statusVisAvailableEfitG5 :: Int
-                                , _statusVisAvailableChloe  :: Int
-                                , _statusVisAvailableCosmo  :: Int
-                                , _statusVisAvailableAstro  :: Int
-                                , _statusVisAvailableMetro  :: Int
+  StationStatusVisualization :: { _statusVisStationId       :: !(Maybe Int)
+                                , _statusVisLastReported    :: !UTCTime
+                                , _statusVisChargingStation :: !Bool
+                                , _statusVisBikesAvailable  :: !Int
+                                , _statusVisBikesDisabled   :: !Int
+                                , _statusVisDocksAvailable  :: !Int
+                                , _statusVisDocksDisabled   :: !Int
+                                , _statusVisAvailableBoost  :: !Int
+                                , _statusVisAvailableIconic :: !Int
+                                , _statusVisAvailableEfit   :: !Int
+                                , _statusVisAvailableEfitG5 :: !Int
+                                , _statusVisAvailableChloe  :: !Int
+                                , _statusVisAvailableCosmo  :: !Int
+                                , _statusVisAvailableAstro  :: !Int
+                                , _statusVisAvailableMetro  :: !Int
                                 } -> StationStatusVisualization
   deriving (Show, Generic, Eq, Ord)
 
@@ -72,6 +74,61 @@ instance ToJSON StationStatusVisualization where
            , "Available Astro"      .= _statusVisAvailableAstro   station
            , "Available Metro"      .= _statusVisAvailableMetro   station
            ]
+
+  toEncoding station =
+    pairs ( "Station ID"            .= _statusVisStationId        station
+         <> "Last Reported"         .= _statusVisLastReported     station
+         <> E.pair "Charging"             (E.bool (_statusVisChargingStation  station))
+         <> E.pair "Available Bikes "     (E.int  (_statusVisBikesAvailable   station))
+         <> E.pair "Disabled Bikes"       (E.int  (_statusVisBikesDisabled    station))
+         <> E.pair "Available Docks"      (E.int  (_statusVisDocksAvailable   station))
+         <> E.pair "Disabled Docks"       (E.int  (_statusVisDocksDisabled    station))
+         <> E.pair "Available Boost"      (E.int  (_statusVisAvailableBoost   station))
+         <> E.pair "Available Mechanical" (E.int  (_statusVisAvailableIconic  station))
+         <> E.pair "Available E-Fit"      (E.int  (_statusVisAvailableEfit    station))
+         <> E.pair "Available E-Fit G5"   (E.int  (_statusVisAvailableEfitG5  station))
+         <> E.pair "Available CHLOE"      (E.int  (_statusVisAvailableChloe   station))
+         <> E.pair "Available Cosmo"      (E.int  (_statusVisAvailableCosmo   station))
+         <> E.pair "Available Astro"      (E.int  (_statusVisAvailableAstro   station))
+         <> E.pair "Available Metro"      (E.int  (_statusVisAvailableMetro   station))
+          )
+
+-- | Deduplicate consecutive unchanged states in a chronologically ordered
+-- single-station time series while preserving:
+--
+--   * the first observation (exact range start state),
+--   * every observation where any plotted count or flag changes, and
+--   * the final observation (so Vega's @step-after@ area mark extends flat to
+--     the exact last reported timestamp).
+--
+-- Mathematically lossless for @MInterpolate StepAfter@ charts: the step
+-- function value at every timestamp in @[t_first, t_last]@ is identical.
+dedupStationStatusVis :: [StationStatusVisualization] -> [StationStatusVisualization]
+dedupStationStatusVis []       = []
+dedupStationStatusVis [x]      = [x]
+dedupStationStatusVis (x : xs) = x : go x xs
+  where
+    go _    []           = []
+    go _    [lastEl]     = [lastEl]
+    go prev (cur : rest)
+      | sameVisualState prev cur = go prev rest
+      | otherwise                = cur : go cur rest
+
+    sameVisualState a b =
+         _statusVisStationId       a == _statusVisStationId       b
+      && _statusVisChargingStation a == _statusVisChargingStation b
+      && _statusVisBikesAvailable  a == _statusVisBikesAvailable  b
+      && _statusVisBikesDisabled   a == _statusVisBikesDisabled   b
+      && _statusVisDocksAvailable  a == _statusVisDocksAvailable  b
+      && _statusVisDocksDisabled   a == _statusVisDocksDisabled   b
+      && _statusVisAvailableBoost  a == _statusVisAvailableBoost  b
+      && _statusVisAvailableIconic a == _statusVisAvailableIconic b
+      && _statusVisAvailableEfit   a == _statusVisAvailableEfit   b
+      && _statusVisAvailableEfitG5 a == _statusVisAvailableEfitG5 b
+      && _statusVisAvailableChloe  a == _statusVisAvailableChloe  b
+      && _statusVisAvailableCosmo  a == _statusVisAvailableCosmo  b
+      && _statusVisAvailableAstro  a == _statusVisAvailableAstro  b
+      && _statusVisAvailableMetro  a == _statusVisAvailableMetro  b
 
 -- | Convert from the Beam StationStatus type to StationStatusVisualization
 fromBeamStationStatusToVisJSON :: StationStatus -> StationStatusVisualization
@@ -104,7 +161,7 @@ generateJsonDataSource (Just stationId) startTime endTime = do
   let range = enforceTimeRangeBounds params
   result <- statusBetween stationId (localTimeToUTC tz (earliestTime  range)) (localTimeToUTC tz (latestTime range))
 
-  pure $ map fromBeamStationStatusToVisJSON result
+  pure . dedupStationStatusVis $ map fromBeamStationStatusToVisJSON result
 
 generateJsonDataSource Nothing startTime endTime = do
   logDebug $ "Generating JSON data source for system: " <> " " <> (T.pack . show) startTime <> " to " <> (T.pack . show) endTime
@@ -117,9 +174,10 @@ generateJsonDataSource Nothing startTime endTime = do
   let start = localTimeToUTC tz (earliestTime rangeBounded)
   let end = localTimeToUTC tz (latestTime rangeBounded)
   let rangeIncrement = secondsPerIntervalForRange start end maxIntervals
+      intervalMins   = max 1 (div rangeIncrement 60)
 
   logDebug $ "Start: " <> (T.pack . show) start <> ", end: " <> (T.pack . show) end <> ", increment: " <> (T.pack . show) rangeIncrement <> "s"
-  statusAtRange <- querySystemStatusAtRangeQ start end (div rangeIncrement 60)
+  statusAtRange <- querySystemStatusAtRangeQ start end intervalMins
   (pure . map toVisualization) statusAtRange
   where
     toVisualization st =
