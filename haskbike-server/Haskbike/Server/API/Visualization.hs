@@ -108,19 +108,18 @@ systemStatusVisualizationPage startTime endTime = do
   tz <- ask @TimeZone
   currentUtc <- liftIO getCurrentTime
 
-  let fetchSnapshot targetUtc = do
+  let fetchHistoricalSnapshot targetUtc = do
         let earliest  = hourBefore targetUtc
             increment = minsPerHourlyInterval 4 -- 15 minutes
-        -- TODO(integrate-sql-fixer): when endTime == Nothing, switch to
-        -- 'queryCurrentSystemStatusSnapshot' (single station_lookup query).
         systemStatus <- querySystemStatusAtRange earliest targetUtc increment
         pure $ (fromMaybe def . listToMaybe . reverse . map systemStatusInfo) systemStatus
 
   latestSnapshot <- case endTime of
     Nothing -> do
       cache <- asks scSystemStatusNow
-      lookupOrFill cache () (liftIO getCurrentTime >>= fetchSnapshot)
-    Just lt -> fetchSnapshot (localTimeToUTC tz lt)
+      lookupOrFill cache () $
+        maybe def systemStatusInfo <$> queryCurrentSystemStatusSnapshot
+    Just lt -> fetchHistoricalSnapshot (localTimeToUTC tz lt)
 
   assetsLocation <- asks serverAssets
   sideMenu $

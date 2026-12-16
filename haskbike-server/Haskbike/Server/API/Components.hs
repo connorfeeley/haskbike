@@ -81,10 +81,10 @@ dockingsHeader stationId startTime endTime = do
   let variation = StatusVariationQuery (fromIntegral <$> stationId) [ EarliestTime (localTimeToUTC tz earliest)
                                                                     , LatestTime   (localTimeToUTC tz latest)
                                                                     ]
-  -- TODO(integrate-sql-fixer): when stationId == Nothing, switch to
-  -- 'queryDockingEventsTotal variation' to skip the station_information join.
-  events <- queryDockingEventsCount variation
-  pure $ addHeader (cacheControlForRange currentUtc (localTimeToUTC tz <$> endTime)) (DockingHeader events)
+  header <- case stationId of
+    Nothing -> dockingHeaderFromEventCounts <$> queryDockingEventsTotal variation
+    Just _  -> DockingHeader <$> queryDockingEventsCount variation
+  pure $ addHeader (cacheControlForRange currentUtc (localTimeToUTC tz <$> endTime)) header
 
 chargingsHeader :: (Database :> es, Log :> es, Reader TimeZone :> es, IOE :> es)
                 => Maybe Int -> Maybe LocalTime -> Maybe LocalTime
@@ -102,11 +102,11 @@ chargingsHeader stationId startTime endTime = do
   let variation = StatusVariationQuery (fromIntegral <$> stationId) [ EarliestTime (localTimeToUTC tz earliest)
                                                                     , LatestTime   (localTimeToUTC tz latest)
                                                                     ]
-  -- TODO(integrate-sql-fixer): when stationId == Nothing, switch to
-  -- 'queryChargingEventsTotal variation' to skip the station_information join.
-  chargings <- queryChargingEventsCount variation
+  header <- case stationId of
+    Nothing -> ChargingHeaderTotals <$> queryChargingEventsTotal variation
+    Just _  -> ChargingHeader <$> queryChargingEventsCount variation
 
-  pure $ addHeader (cacheControlForRange currentUtc (localTimeToUTC tz <$> endTime)) (ChargingHeader chargings)
+  pure $ addHeader (cacheControlForRange currentUtc (localTimeToUTC tz <$> endTime)) header
 
 chargingInfrastructureHeaderHandler :: (Database :> es, Reader ServerConfig :> es, Reader TimeZone :> es, Error ServerError :> es, IOE :> es)
                                     => Maybe LocalTime

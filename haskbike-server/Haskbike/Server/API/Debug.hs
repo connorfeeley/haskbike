@@ -32,14 +32,14 @@ import           Servant.Server.Generic                 ( AsServerT )
 
 -- * Handlers
 
-parentDebugApiHandler :: (Database :> es, Log :> es, Reader TimeZone :> es) => ParentDebugAPI (AsServerT (Eff es))
+parentDebugApiHandler :: (Database :> es, Log :> es, Reader TimeZone :> es, IOE :> es) => ParentDebugAPI (AsServerT (Eff es))
 parentDebugApiHandler =
   ParentDebugAPI { debugPage     = debugPageHandler
                  , debugApi      = debugApiHandler
                  }
 
 
-debugApiHandler :: (Database :> es, Log :> es, Reader TimeZone :> es) => DebugAPI (AsServerT (Eff es))
+debugApiHandler :: (Database :> es, Log :> es, Reader TimeZone :> es, IOE :> es) => DebugAPI (AsServerT (Eff es))
 debugApiHandler =
   DebugAPI { serverVersion = versionHandler
            , queryApi      = queryApiHandler

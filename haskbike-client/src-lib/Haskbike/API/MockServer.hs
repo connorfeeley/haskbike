@@ -151,7 +151,8 @@ mockVehicleTypes =
 mockStationInformation :: MonadIO m => m (ResponseWrapper [StationInformation])
 mockStationInformation = liftIO getCurrentTime >>= \ct -> mkResponseWrapper (map (mkStationInformation ct) [7000..7999])
 
--- | Create mock station information with bluetooth ID set to current time.
+-- | Create mock station information with OBCN set to current time so polls
+-- produce meaningfully distinct payloads (volatile bluetooth_id is ignored).
 mkStationInformation currentTime infoStationId =
   StationInformation { .. }
   where
@@ -167,9 +168,9 @@ mkStationInformation currentTime infoStationId =
     infoIsValetStation        = False
     infoIsVirtualStation      = False
     infoGroups                = []
-    infoObcn                  = "647-643-9607"
+    infoObcn                  = (T.pack . show) currentTime
     infoNearbyDistance        = 500.0
-    infoBluetoothId           = (T.pack . show) currentTime
+    infoBluetoothId           = ""
     infoRideCodeSupport       = True
     infoRentalUris            = RentalURIs "" "" ""
 
