@@ -62,3 +62,9 @@ License: BSD-2-Clause
 Files: static-files/images/svg-loaders/*
 Copyright: 2014 Sam Herbert
 License: MIT
+
+### Leaflet
+Files: static-files/js/leaflet/* static-files/css/leaflet/*
+Copyright: 2010-2023 Vladimir Agafonkin
+           2010-2011 CloudMade
+License: BSD-2-Clause
