@@ -6,6 +6,12 @@ set shell := ["bash", "-c"]
 set positional-arguments := true
 set export := true
 
+# Env file sourced by database/server recipes; override e.g. `HASKBIKE_ENV_FILE=.env.dev just serve`.
+export HASKBIKE_ENV_FILE := env("HASKBIKE_ENV_FILE", "./.env.local")
+_env_file_explicit := env("HASKBIKE_ENV_FILE", "")
+_load_env := '[[ -f "$HASKBIKE_ENV_FILE" ]] || { echo "Error: HASKBIKE_ENV_FILE \"$HASKBIKE_ENV_FILE\" not found" >&2; exit 1; }; set -a; source "$HASKBIKE_ENV_FILE"; set +a'
+_load_env_optional := 'if [[ -n "${_env_file_explicit:-}" || "$HASKBIKE_ENV_FILE" != "./.env.local" ]]; then ' + _load_env + '; elif [[ -z "${HASKBIKE_PGDBHOST:-}" && -f "$HASKBIKE_ENV_FILE" ]]; then set -a; source "$HASKBIKE_ENV_FILE"; set +a; fi'
+
 export HOSTNAME := "$(hostname)"
 
 export CABAL_OPTS := "--with-gcc=clang --with-ld=clang --ghc-options='-fllvm -O0'"
@@ -95,10 +101,22 @@ bench-one PACKAGE PATTERN:
 #   just bench-server          # (Task #7) drive load via k6
 #   just pg-stats-snapshot bench-results/<ts>/pg_stat_statements.csv
 
+[private]
+_guard-not-prod:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    host="$(printf '%s' "${HASKBIKE_PGDBHOST:-}" | tr '[:upper:]' '[:lower:]')"
+    if [[ "${ALLOW_PROD:-}" != "1" ]] && [[ "$host" == "haskbike-db" || "$host" == haskbike-db.* ]]; then
+        echo "Error: refusing to run against production host '${HASKBIKE_PGDBHOST:-}' (HASKBIKE_ENV_FILE=$HASKBIKE_ENV_FILE)." >&2
+        echo "Set ALLOW_PROD=1 to override." >&2
+        exit 1
+    fi
+
 pg-stats-setup:
     #!/usr/bin/env bash
     set -euo pipefail
-    source ./.env.local
+    {{ _load_env }}
+    {{ just_executable() }} --justfile "{{ justfile() }}" _guard-not-prod
     PSQL=( psql -h "$HASKBIKE_PGDBHOST" -p "$HASKBIKE_PGDBPORT" -U "$HASKBIKE_USERNAME" -d haskbike )
     export PGPASSWORD="$HASKBIKE_PASSWORD"
 
@@ -134,8 +152,9 @@ pg-stats-setup:
 pg-stats-reset:
     #!/usr/bin/env bash
     set -euo pipefail
-    source ./.env.local
-    PGPASSWORD=$HASKBIKE_PASSWORD psql -h "$HASKBIKE_PGDBHOST" -p "$HASKBIKE_PGDBPORT" -U "$HASKBIKE_USERNAME" \
+    {{ _load_env }}
+    {{ just_executable() }} --justfile "{{ justfile() }}" _guard-not-prod
+    PGPASSWORD="$HASKBIKE_PASSWORD" psql -h "$HASKBIKE_PGDBHOST" -p "$HASKBIKE_PGDBPORT" -U "$HASKBIKE_USERNAME" \
         -d haskbike \
         -c "SELECT pg_stat_statements_reset()"
 
@@ -144,9 +163,9 @@ pg-stats-reset:
 pg-stats-snapshot OUTFILE:
     #!/usr/bin/env bash
     set -euo pipefail
-    source ./.env.local
+    {{ _load_env }}
     mkdir -p "$(dirname "{{ OUTFILE }}")"
-    PGPASSWORD=$HASKBIKE_PASSWORD psql -h "$HASKBIKE_PGDBHOST" -p "$HASKBIKE_PGDBPORT" -U "$HASKBIKE_USERNAME" \
+    PGPASSWORD="$HASKBIKE_PASSWORD" psql -h "$HASKBIKE_PGDBHOST" -p "$HASKBIKE_PGDBPORT" -U "$HASKBIKE_USERNAME" \
         -d haskbike \
         -c "SELECT queryid, calls, total_exec_time, mean_exec_time, rows, shared_blks_hit, shared_blks_read, shared_blks_dirtied, temp_blks_read, temp_blks_written, query FROM pg_stat_statements ORDER BY total_exec_time DESC LIMIT 200" \
         --csv > "{{ OUTFILE }}"
@@ -216,16 +235,23 @@ bench-correlate RUN_DIR:
     python3 scripts/correlate-bench.py {{ RUN_DIR }}
 
 poll *ARGS:
+    #!/usr/bin/env bash
+    set -eo pipefail
+    {{ _load_env_optional }}
     {{ CABAL }} run haskbike-cli -- --plain poll {{ ARGS }} -v
 
 reset *ARGS:
     #!/usr/bin/env bash
-    source ./.env.local
+    set -eo pipefail
+    {{ _load_env }}
+    {{ just_executable() }} --justfile "{{ justfile() }}" _guard-not-prod
     {{ CABAL }} run haskbike-cli -- --plain reset --reset-only -v --log-database {{ ARGS }}
 
 migrate *ARGS:
     #!/usr/bin/env bash
-    source ./.env.local
+    set -eo pipefail
+    {{ _load_env }}
+    {{ just_executable() }} --justfile "{{ justfile() }}" _guard-not-prod
     {{ CABAL }} run haskbike-cli -- --plain -v --log-database database migrate
 
 # Pre-fill the station_occupancy cache for canonical rolling windows
@@ -238,10 +264,14 @@ migrate *ARGS:
 warm-occupancy *ARGS:
     #!/usr/bin/env bash
     set -eo pipefail
-    source ./.env.local
+    {{ _load_env }}
+    {{ just_executable() }} --justfile "{{ justfile() }}" _guard-not-prod
     {{ CABAL }} run haskbike-cli -- --plain -v database warm-occupancy {{ ARGS }}
 
 serve *ARGS:
+    #!/usr/bin/env bash
+    set -eo pipefail
+    {{ _load_env_optional }}
     {{ CABAL }} v2-run --enable-profiling --profiling-detail all-functions haskbike-cli -- --plain serve {{ ARGS }} -v
 
 export-rds-table TABLE:
@@ -282,8 +312,10 @@ module-timings:
 
 import-local-table TABLE CSVFILE:
     #!/usr/bin/env bash
-    source ./.env.local
-    PGPASSWORD=$HASKBIKE_PASSWORD psql -h "$HASKBIKE_PGDBHOST" -p "$HASKBIKE_PGDBPORT" -U "$HASKBIKE_USERNAME" \
+    set -eo pipefail
+    {{ _load_env }}
+    {{ just_executable() }} --justfile "{{ justfile() }}" _guard-not-prod
+    PGPASSWORD="$HASKBIKE_PASSWORD" psql -h "$HASKBIKE_PGDBHOST" -p "$HASKBIKE_PGDBPORT" -U "$HASKBIKE_USERNAME" \
         -d haskbike \
         -c "COPY {{ TABLE }} FROM '{{ CSVFILE }}' WITH (FORMAT csv, DELIMITER '^', HEADER true)"
 
@@ -296,8 +328,10 @@ import-local-table TABLE CSVFILE:
 
 import-local-station-info CSVFILE:
     #!/usr/bin/env bash
-    source ./.env.local
-    PGPASSWORD=$HASKBIKE_PASSWORD psql -h "$HASKBIKE_PGDBHOST" -p "$HASKBIKE_PGDBPORT" -U "$HASKBIKE_USERNAME" \
+    set -eo pipefail
+    {{ _load_env }}
+    {{ just_executable() }} --justfile "{{ justfile() }}" _guard-not-prod
+    PGPASSWORD="$HASKBIKE_PASSWORD" psql -h "$HASKBIKE_PGDBHOST" -p "$HASKBIKE_PGDBPORT" -U "$HASKBIKE_USERNAME" \
         -d haskbike \
         -c "COPY station_information ({{ NEW_INFO_COLS }}) FROM '{{ CSVFILE }}' WITH (FORMAT csv, DELIMITER '^', HEADER true)"
 
