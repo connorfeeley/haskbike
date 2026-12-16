@@ -196,3 +196,34 @@ library
 
     -- Base language which the package is written in.
     default-language: GHC2021
+
+test-suite haskbike-server-test
+    import:           compile-flags
+                    , common-extensions
+
+    -- Base language which the package is written in.
+    default-language: GHC2021
+
+    ghc-options:      "-with-rtsopts=-N"
+
+    -- Modules included in this test suite, other than Main.
+    other-modules:    TestStationMap
+
+    -- The interface type and version of the test suite.
+    type:             exitcode-stdio-1.0
+
+    -- Directories containing source files.
+    hs-source-dirs:   test
+
+    -- The entrypoint to the test suite.
+    main-is:          Main.hs
+
+    -- Test dependencies.
+    build-depends:    base
+                    , haskbike-server
+                    , lucid
+                    , servant
+                    , tasty
+                    , tasty-hunit
+                    , text
+                    , time
