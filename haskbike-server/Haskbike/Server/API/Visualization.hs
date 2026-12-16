@@ -34,6 +34,7 @@ import           Haskbike.Server.Page.PerformanceCSV
 import           Haskbike.Server.Page.QueryHistory               ( QueryHistoryComponent (QueryHistoryComponent),
                                                                    QueryHistoryPage (..) )
 import           Haskbike.Server.Page.SideMenu
+import           Haskbike.Server.Page.StationMap
 import           Haskbike.Server.Page.StationStatusVisualization
 import           Haskbike.Server.Page.SystemInfoVisualization
 import           Haskbike.Server.Page.SystemStatusVisualization
@@ -62,6 +63,7 @@ visualizationRoutesHandler = VisualizationRoutesAPI
   , systemStatus         = systemStatusVisualizationPage
   , stationList          = stationListPageHandler
   , stationEmptyFullList = stationEmptyFullListPage
+  , stationMap           = stationMapPageHandler
   , systemInfo           = systemInfoVisualizationPage
   , performanceCsvPage   = performanceCsvPageHandler
   , queryHistoryPage     = queryHistoryPageHandler
@@ -169,6 +171,21 @@ stationEmptyFullListPage start end = do
     }
   where
     tshow = T.pack . show
+
+-- | Display the interactive station map page.
+stationMapPageHandler :: (Log :> es, Reader ServerConfig :> es)
+                      => Maybe Int -> Maybe LocalTime
+                      -> Eff es (PureSideMenu StationMapPage)
+stationMapPageHandler selectedId endTime = do
+  logInfo "Rendering station map"
+
+  sideMenu $
+    StationMapPage
+    { _stationMapSelectedId     = selectedId
+    , _stationMapEndTime        = endTime
+    , _stationMapDataLink       = fieldLink stationListData endTime
+    , _stationMapStatusBaseLink = pageForStation (visualization visualizationRoutesLinks) Nothing Nothing Nothing
+    }
 
 -- | Create the system status visualization page record.
 systemInfoVisualizationPage :: (Reader ServerConfig :> es, Reader TimeZone :> es, IOE :> es)

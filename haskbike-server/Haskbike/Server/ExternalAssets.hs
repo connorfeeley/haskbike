@@ -10,6 +10,8 @@ module Haskbike.Server.ExternalAssets
      , HTMX (..)
      , HTMXExtClientSideTemplates (..)
      , HasAssetDetails (..)
+     , LeafletCss (..)
+     , LeafletJS (..)
      , MermaidCss (..)
      , Mustache (..)
      , PureCss (..)
@@ -169,3 +171,29 @@ instance HasAssetDetails GoatCounterAnalytics where
   getAssetDetails ExternalAssetCDN               = ExternalAssetDetails ExternalAssetCDN
                                                    "https://stats.bikes.cfeeley.org/count.js"
                                                    "sha384-QGgNMMRFTi8ul5kHJ+vXysPe8gySvSA/Y3rpXZiRLzKPIw8CWY+a3ObKmQsyDr+a"
+
+
+-- | Leaflet JS asset details.
+data LeafletJS where
+  LeafletJS :: LeafletJS
+
+instance HasAssetDetails LeafletJS where
+  getAssetDetails (ExternalAssetVendored static) = ExternalAssetDetails (ExternalAssetVendored static)
+                                                   ("/" <> toUrlPiece static <> "/js/leaflet/leaflet.js")
+                                                   "sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH"
+  getAssetDetails ExternalAssetCDN               = ExternalAssetDetails ExternalAssetCDN
+                                                   "https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"
+                                                   "sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH"
+
+
+-- | Leaflet CSS asset details.
+data LeafletCss where
+  LeafletCss :: LeafletCss
+
+instance HasAssetDetails LeafletCss where
+  getAssetDetails (ExternalAssetVendored static) = ExternalAssetDetails (ExternalAssetVendored static)
+                                                   ("/" <> toUrlPiece static <> "/css/leaflet/leaflet.css")
+                                                   "sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H"
+  getAssetDetails ExternalAssetCDN               = ExternalAssetDetails ExternalAssetCDN
+                                                   "https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css"
+                                                   "sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H"

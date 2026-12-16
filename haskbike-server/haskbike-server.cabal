@@ -103,6 +103,7 @@ library
                     , Haskbike.Server.Page.List.StationList
                     , Haskbike.Server.Page.PerformanceCSV
                     , Haskbike.Server.Page.SideMenu
+                    , Haskbike.Server.Page.StationMap
                     , Haskbike.Server.Page.StationStatusVisualization
                     , Haskbike.Server.Page.StatusVisualization
                     , Haskbike.Server.Page.SystemInfoVisualization
