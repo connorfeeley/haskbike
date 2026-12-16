@@ -5,10 +5,9 @@ const DEFAULT_ZOOM = 13;
 const FOCUS_ZOOM = 16;
 const MAX_SEARCH_RESULTS = 8;
 
-const BASEMAP_URL =
-  "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png";
+const BASEMAP_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 const BASEMAP_ATTRIBUTION =
-  '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>';
+  '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
 
 const AVAILABILITY_STYLE = Object.freeze({
   available: Object.freeze({
@@ -392,13 +391,9 @@ function buildPopupElement(station, statusBaseUrl, endTime) {
 }
 
 function formatStatusCount(visibleCount, totalCount, typeFilter) {
-  if (typeFilter === "charging") {
+  if (typeFilter === "charging" || typeFilter === "regular") {
     const noun = visibleCount === 1 ? "station" : "stations";
-    return `Showing ${visibleCount} charging ${noun}`;
-  }
-  if (typeFilter === "regular") {
-    const noun = visibleCount === 1 ? "station" : "stations";
-    return `Showing ${visibleCount} regular ${noun}`;
+    return `Showing ${visibleCount} ${typeFilter} ${noun}`;
   }
   return `Showing ${visibleCount} of ${totalCount} stations`;
 }
@@ -452,8 +447,7 @@ function initStationMap() {
   });
 
   window.L.tileLayer(BASEMAP_URL, {
-    subdomains: "abcd",
-    maxZoom: 20,
+    maxZoom: 19,
     attribution: BASEMAP_ATTRIBUTION,
   }).addTo(map);
 

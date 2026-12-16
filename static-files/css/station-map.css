@@ -1,5 +1,3 @@
-/* Station Map page layout, controls, legend, and Leaflet popups */
-
 #main:has(.station-map-content) {
   height: 100vh;
   height: 100dvh;
@@ -186,7 +184,6 @@
   color: #64748b;
 }
 
-/* Type filter pill radios */
 .station-map-filters {
   display: inline-flex;
   align-items: center;
@@ -291,6 +288,10 @@
   width: 100%;
 }
 
+.station-map-wrapper .leaflet-tile-pane {
+  filter: saturate(0.45) contrast(0.95) brightness(1.04);
+}
+
 /* Legend bar below the canvas so it never obscures markers or attribution */
 .station-map-legend {
   flex: 0 0 auto;
@@ -342,7 +343,7 @@
   color: #334155;
 }
 
-/* Leaflet popup styling — counteracts haskbike.css * reset and clamps width for narrow mobile screens */
+/* Counteract haskbike.css * reset and clamp popup width on narrow screens */
 .station-map-wrapper .leaflet-popup-content {
   margin: 12px 18px 12px 14px;
   max-width: min(280px, 78vw);
@@ -499,7 +500,6 @@
   font-size: 18px;
 }
 
-/* Mobile compact layout */
 @media (max-width: 600px) {
   #main:has(.station-map-content) {
     height: auto;
