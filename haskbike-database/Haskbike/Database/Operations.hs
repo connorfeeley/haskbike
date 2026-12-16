@@ -27,6 +27,7 @@ module Haskbike.Database.Operations
      , insertSystemInformation
      , insertSystemInformationPg
      , lockTableAndSleep
+     , queryCurrentSystemStatusSnapshot
      , queryRowCount
      , queryStationId
      , queryStationIdLike
@@ -38,6 +39,7 @@ module Haskbike.Database.Operations
      , queryStationStatusFields
      , queryStationStatusLatest
      , querySystemStatusAtRange
+     , queryTableNonEmpty
      , queryTableSize
      , sleepDatabaseFor
      ) where
@@ -45,9 +47,10 @@ module Haskbike.Database.Operations
 import           Control.Lens                                hiding ( reuse, (<.) )
 
 import           Data.Int                                    ( Int32 )
-import           Data.List                                   ( nubBy, partition )
+import qualified Data.IntMap.Strict                          as IntMap
+import           Data.List                                   ( partition )
 import qualified Data.Map                                    as Map
-import           Data.Maybe                                  ( catMaybes, fromMaybe, mapMaybe )
+import           Data.Maybe                                  ( catMaybes, fromMaybe, isJust, listToMaybe, mapMaybe )
 import qualified Data.Text                                   as Text
 import           Data.Time
 
@@ -72,6 +75,7 @@ import           Haskbike.Database.BikeShare
 import           Haskbike.Database.Expressions
 import           Haskbike.Database.Operations.Dockings
 import           Haskbike.Database.Operations.StatusChanges
+import           Haskbike.Database.Operations.Utils          ( StationStatusRow (..), stationStatusCols )
 import           Haskbike.Database.Tables.StationInformation
 import           Haskbike.Database.Tables.StationLookup
 import           Haskbike.Database.Tables.StationStatus
@@ -293,8 +297,8 @@ stationInfoMostlyEq (_reported, apiInfo) dbInfo =
   && isEq AT.infoGroups a b
   && isEq AT.infoObcn a b
   && isEq AT.infoNearbyDistance a b
-  -- TODO: Bluetooth ID is changing randomly for ~150 stations.
-  && isEq AT.infoBluetoothId a b
+  -- Exclude volatile infoBluetoothId: PBSC rotates bluetooth_id frequently for ~150 stations,
+  -- which otherwise causes massive churn in station_information (~5.65M inactive rows).
   && isEq AT.infoRideCodeSupport a b
   && isEq AT.infoRentalUris a b
   where a = apiInfo
@@ -308,38 +312,55 @@ Insert station statuses into the database.
 insertStationStatus :: Database :> es
                     => [AT.StationStatus] -- ^ List of 'AT.StationStatus' from the API response.
                     -> Eff es [StationStatus]
+insertStationStatus [] = pure []
 insertStationStatus apiStatus =
   withPostgresTransaction $ do
-    info <- runSelectReturningList $ select $
-      filter_ (\inf -> _infoStationId inf `in_` map (val_ . fromIntegral . AT._statusStationId) apiStatus
-                   &&. _infoActive inf ==. val_ True
-              )
-      (all_ (bikeshareDb ^. bikeshareStationInformation))
+    -- Fetch only (station_id, reported) for active station_information rows instead of all 21 columns.
+    let stationIds :: [Int32] = map (fromIntegral . AT._statusStationId) apiStatus
+    activeKeys :: [(Int32, UTCTime)] <- liftIOWithHandle $ \conn ->
+      PG.query conn
+        "SELECT station_id, reported \
+        \FROM station_information \
+        \WHERE active = true \
+        \  AND station_id = ANY(?::int4[])"
+        (PG.Only (PG.PGArray stationIds))
 
-    let infoMap        :: Map.Map Int StationInformation        = Map.fromList
-                                                                (map (\inf -> ((fromIntegral . _infoStationId) inf, inf)) info)
-    let statusWithInfo :: [(StationInformation, AT.StationStatus)] = mapMaybe (lookupInfoId infoMap) apiStatus
+    let infoMap :: IntMap.IntMap (Int32, UTCTime) =
+          IntMap.fromList [ (fromIntegral sid, (sid, rep)) | (sid, rep) <- activeKeys ]
+    let statusWithInfo :: [((Int32, UTCTime), AT.StationStatus)] = mapMaybe (lookupInfoId infoMap) apiStatus
 
-    status <- runInsertReturningList $
-              insertOnConflict (bikeshareDb ^. bikeshareStationStatus)
-              (insertExpressions
-               (mapMaybe (\(inf, sta) -> fromJSONToBeamStationStatus (StationInformationId (_infoStationId inf) (_infoReported inf)) sta) statusWithInfo)
-              ) (conflictingFields primaryKey) onConflictDoNothing
+    if null statusWithInfo
+    then pure []
+    else do
+      status <- runInsertReturningList $
+                insertOnConflict (bikeshareDb ^. bikeshareStationStatus)
+                (insertExpressions
+                 (mapMaybe (\((sid, rep), sta) -> fromJSONToBeamStationStatus (StationInformationId sid rep) sta) statusWithInfo)
+                ) (conflictingFields primaryKey) onConflictDoNothing
 
-    _statusLookup <- runInsertReturningList $
-      insertOnConflict (bikeshareDb ^. bikeshareStationLookup)
-      (insertExpressions $
-       map (\ss -> StationLookup (val_ $ StationStatusId (ss ^. statusInfoId) (ss ^. statusLastReported)))
-       (uniqueStatus status)
-      ) (conflictingFields (_unInformationStationId . _unStatusStationId . _stnLookup)) onConflictUpdateAll
-
-    pure status
+      let latestPerStation = dedupLatestStatusByStation status
+      if null latestPerStation
+      then pure status
+      else do
+        runInsert $
+          insertOnConflict (bikeshareDb ^. bikeshareStationLookup)
+          (insertExpressions $
+           map (\ss -> StationLookup (val_ $ StationStatusId (ss ^. statusInfoId) (ss ^. statusLastReported)))
+           latestPerStation
+          ) (conflictingFields (_unInformationStationId . _unStatusStationId . _stnLookup)) onConflictUpdateAll
+        pure status
   where
-    uniqueStatus = nubBy (\s1 s2 -> (_unInformationStationId . _statusInfoId . _statusCommon) s1 == (_unInformationStationId . _statusInfoId . _statusCommon) s2)
     lookupInfoId infoMap status =
-      case Map.lookup (AT._statusStationId status) infoMap of
+      case IntMap.lookup (AT._statusStationId status) infoMap of
         Nothing  -> Nothing
         Just iId -> Just (iId, status)
+
+-- | Deduplicate 'StationStatus' rows by station ID in @O(N log N)@, keeping the row with the latest @last_reported@.
+dedupLatestStatusByStation :: [StationStatus] -> [StationStatus]
+dedupLatestStatusByStation =
+  IntMap.elems
+  . IntMap.fromListWith (\new old -> if (new ^. statusLastReported) >= (old ^. statusLastReported) then new else old)
+  . map (\s -> (fromIntegral ((_unInformationStationId . _statusInfoId . _statusCommon) s), s))
 
 
 -- | Transactional wrapper for 'insertStationStatusAsOfPg'.
@@ -382,23 +403,25 @@ insertStationStatusAsOfPg apiStatus = do
                  (mapMaybe (uncurry fromJSONToBeamStationStatus) statusWithInfoId)
                 ) (conflictingFields primaryKey) onConflictDoNothing
 
-      _statusLookup <- runInsertReturningList $
-        insertOnConflict (bikeshareDb ^. bikeshareStationLookup)
-        (insertExpressions $
-         map (\ss -> StationLookup (val_ $ StationStatusId (ss ^. statusInfoId) (ss ^. statusLastReported)))
-         (uniqueStatus status)
-        ) (conflictingFields (_unInformationStationId . _unStatusStationId . _stnLookup))
-          -- Only advance the lookup pointer forward: an out-of-order (historic) status must never
-          -- overwrite a lookup entry that already points at a later last_reported.
-          (onConflictUpdateSetWhere
-            (\current excluded ->
-               ((_unInformationReported . _unStatusStationId . _stnLookup) current <-. (_unInformationReported . _unStatusStationId . _stnLookup) excluded)
-               <> ((_unStatusLastReported . _stnLookup) current <-. (_unStatusLastReported . _stnLookup) excluded))
-            (\current excluded -> current_ ((_unStatusLastReported . _stnLookup) current) <. (_unStatusLastReported . _stnLookup) excluded))
-
-      pure status
+      let latestPerStation = dedupLatestStatusByStation status
+      if null latestPerStation
+      then pure status
+      else do
+        runInsert $
+          insertOnConflict (bikeshareDb ^. bikeshareStationLookup)
+          (insertExpressions $
+           map (\ss -> StationLookup (val_ $ StationStatusId (ss ^. statusInfoId) (ss ^. statusLastReported)))
+           latestPerStation
+          ) (conflictingFields (_unInformationStationId . _unStatusStationId . _stnLookup))
+            -- Only advance the lookup pointer forward: an out-of-order (historic) status must never
+            -- overwrite a lookup entry that already points at a later last_reported.
+            (onConflictUpdateSetWhere
+              (\current excluded ->
+                 ((_unInformationReported . _unStatusStationId . _stnLookup) current <-. (_unInformationReported . _unStatusStationId . _stnLookup) excluded)
+                 <> ((_unStatusLastReported . _stnLookup) current <-. (_unStatusLastReported . _stnLookup) excluded))
+              (\current excluded -> current_ ((_unStatusLastReported . _stnLookup) current) <. (_unStatusLastReported . _stnLookup) excluded))
+        pure status
   where
-    uniqueStatus = nubBy (\s1 s2 -> (_unInformationStationId . _statusInfoId . _statusCommon) s1 == (_unInformationStationId . _statusInfoId . _statusCommon) s2)
     -- Pick the station_information key that was current as of a status's last_reported: the
     -- latest-reported row that is not later than the status itself. Drops statuses that have no
     -- last_reported, or no station_information row on record at or before that time.
@@ -488,17 +511,40 @@ queryStationIdLike stationName = do
                      , si ^. infoName & Text.unpack
                      )) info
 
--- | Query the latest status for a station.
+-- | Query the latest status for a station via @station_lookup@ so PostgreSQL prunes to 1 partition.
 queryStationStatusLatest :: Database :> es
                          => Int                          -- ^ Station ID.
                          -> Eff es (Maybe StationStatus) -- ^ Latest 'StationStatus' for the given station.
-queryStationStatusLatest station_id = withPostgres $ runSelectReturningOne $ select $ limit_ 1 $ do
-  info   <- all_ (bikeshareDb ^. bikeshareStationInformation)
-  guard_ (_infoStationId info ==. val_ ( fromIntegral station_id))
-  status <- orderBy_ (desc_ . _statusLastReported . _statusCommon)
-            (all_ (bikeshareDb ^. bikeshareStationStatus))
-  guard_ ((_unInformationStationId . _statusInfoId . _statusCommon) status ==. _infoStationId info)
-  pure status
+queryStationStatusLatest station_id = withDbConnection $ \conn -> do
+  let sid :: Int32 = fromIntegral station_id
+  lookupRows :: [(Int32, UTCTime, UTCTime)] <-
+    PG.query conn
+      "SELECT info_station_id, info_reported, status_last_reported \
+      \FROM station_lookup \
+      \WHERE info_station_id = ?"
+      (PG.Only sid)
+  case lookupRows of
+    ((infoSid, infoRep, lastRep):_) -> do
+      let sql = fromString $
+            "SELECT " <> stationStatusCols "s" <> " \
+            \FROM station_status s \
+            \WHERE s.info_station_id = ? \
+            \  AND s.info_reported = ? \
+            \  AND s.last_reported = ? \
+            \LIMIT 1"
+      rows <- PG.query conn sql (infoSid, infoRep, lastRep)
+      pure $ unStationStatusRow <$> listToMaybe rows
+    [] -> pure Nothing
+
+-- | Check whether a table has at least one row (@SELECT 1 FROM ... LIMIT 1@) without scanning the table.
+queryTableNonEmpty :: (Database :> es, Beamable table, Beam.Database Postgres db)
+                   => Getting (DatabaseEntity Postgres db (TableEntity table)) (DatabaseSettings Postgres BikeshareDb) (DatabaseEntity Postgres db (TableEntity table))
+                   -> Eff es Bool
+queryTableNonEmpty table = do
+  mRow :: Maybe Int32 <- withPostgres $ runSelectReturningOne $ select $ limit_ 1 $ do
+    _ <- all_ (bikeshareDb ^. table)
+    pure (as_ @Int32 (val_ (1 :: Int32)))
+  pure (isJust mRow)
 
 -- | Count the number of rows in a given table.
 queryRowCount :: (Database :> es, Beamable table, Beam.Database Postgres db)
@@ -528,20 +574,16 @@ querySystemStatusAtRange :: Database :> es
                                     , Integer, Integer, Integer, Integer
                                     , VehicleTypeCounts
                                     )]
-querySystemStatusAtRange earliestTime latestTime intervalMins = do
-  statusAtTime <-
-    withPostgres $ runSelectReturningList $ selectWith $
-    querySystemStatusAtRangeExpr earliestTime latestTime intervalMins
-
-  (pure . map statusFieldsToInt) statusAtTime
+querySystemStatusAtRange earliestTime latestTime intervalMins =
+  map statusFieldsToInt <$> querySystemStatusAtRangeQ earliestTime latestTime intervalMins
   where
-    statusFieldsToInt (t, ba, bd, da, dd, ((b, i, e, eg), (ch, co, a, m), (mb, mc, tr))) =
+    statusFieldsToInt (t, ba, bd, da, dd, vta) =
       ( t
       , fromIntegral ba
       , fromIntegral bd
       , fromIntegral da
       , fromIntegral dd
-      , VehicleTypeMixin b i e eg ch co a m mb mc tr
+      , vta
       )
 
 -- | Insert system information into the database.

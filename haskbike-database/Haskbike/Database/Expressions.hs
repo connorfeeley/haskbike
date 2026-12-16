@@ -14,6 +14,7 @@ module Haskbike.Database.Expressions
      , integrateColumns
      , queryChargingInfrastructure
      , queryChargingInfrastructureE
+     , queryCurrentSystemStatusSnapshot
      , queryLatestInfo
      , queryLatestInfoBefore
      , queryLatestInfoLookup
@@ -45,8 +46,8 @@ import           Control.Lens                                hiding ( reuse, (<.
 import           Data.Containers.ListUtils
 import           Data.Int                                    ( Int32 )
 import qualified Data.Map                                    as Map
-import           Data.Maybe                                  ( fromMaybe )
-import           Data.String                                 ( IsString )
+import           Data.Maybe                                  ( fromMaybe, listToMaybe )
+import           Data.String                                 ( IsString, fromString )
 import qualified Data.Text                                   as T
 import qualified Data.Text                                   as Text
 import           Data.Time
@@ -63,6 +64,9 @@ import           Database.Beam.Postgres.Full                 hiding ( insert )
 import           Database.Beam.Postgres.Syntax
 import qualified Database.Beam.Query.Adhoc                   as Adhoc
 import           Database.Beam.Query.CTE                     ( QAnyScope )
+import qualified Database.PostgreSQL.Simple                  as PG
+import qualified Database.PostgreSQL.Simple.FromRow          as PG
+import qualified Database.PostgreSQL.Simple.Types            as PG
 
 import           Effectful
 
@@ -73,13 +77,15 @@ import qualified Haskbike.API.SystemInformation              as AT
 import           Haskbike.Database.BikeShare
 import           Haskbike.Database.DaysAgo
 import           Haskbike.Database.EndpointQueried
+import           Haskbike.Database.Operations.Utils          ( StationInfoStatusRow (..), stationInformationCols,
+                                                               stationStatusCols )
 import           Haskbike.Database.StatusVariationQuery
 import           Haskbike.Database.Tables.QueryLogs
 import           Haskbike.Database.Tables.StationInformation
 import           Haskbike.Database.Tables.StationLookup
 import           Haskbike.Database.Tables.StationStatus
 import           Haskbike.Database.Tables.SystemInformation
-import           Haskbike.Effects.Database                   ( Database, withPostgres )
+import           Haskbike.Effects.Database                   ( Database, withDbConnection, withPostgres )
 import           Haskbike.TimeInterval
 
 import           Text.Pretty.Simple.Extras
@@ -141,17 +147,15 @@ infoByIdQ :: Database :> es => Int -> Eff es [StationInformation]
 infoByIdQ stationId = withPostgres . runSelectReturningList . selectWith $ infoByIdE [fromIntegral stationId]
 
 -- | Expression to query information for stations by their IDs.
+-- Joins @station_lookup@ directly to @station_information@ by primary key without touching @station_status@.
 infoByIdE :: [Int32] -> With Postgres BikeshareDb (Q Postgres BikeshareDb s (StationInformationT (QGenExpr QValueContext Postgres s)))
 infoByIdE stationIds = do
   info         <- selecting $ all_ (bikeshareDb ^. bikeshareStationInformation)
-  status       <- selecting $ all_ (bikeshareDb ^. bikeshareStationStatus)
   statusLookup <- selecting $ all_ (bikeshareDb ^. bikeshareStationLookup)
   pure $ do
-    status' <- reuse status
     info' <- reuse info
     statusLookup' <- reuse statusLookup
-    guard_' (_stnLookup statusLookup' `references_'` status')
-    guard_' ((_statusInfoId . _statusCommon) status' `references_'` info')
+    guard_' ((_unStatusStationId . _stnLookup) statusLookup' `references_'` info')
     guard_ (_infoStationId info' `in_` map val_ stationIds)
     pure info'
 
@@ -221,9 +225,30 @@ queryLatestStatusBetweenExpr earliestTime latestTime = do
     )
 
 
+-- | Query the latest status (within 24 hours prior to @latestTime@) and its matching
+-- @station_information@ for every station in @station_lookup@.
+--
+-- Uses static @last_reported@ bounds for PostgreSQL partition pruning and @CROSS JOIN LATERAL@
+-- with @ORDER BY last_reported DESC LIMIT 1@ so each station does a single backward index probe.
 queryStationBefore :: Database :> es => UTCTime -> Eff es [(StationInformation, StationStatus)]
-queryStationBefore latestTime = withPostgres . runSelectReturningList . select $
-  queryStationBeforeExpr latestTime
+queryStationBefore latestTime = do
+  let earliestTime = addUTCTime (-60 * 60 * 24) latestTime
+      sql = fromString $
+        "SELECT " <> stationInformationCols "si" <> ", " <> stationStatusCols "s" <> " \
+        \FROM station_lookup sl \
+        \CROSS JOIN LATERAL ( \
+        \  SELECT " <> stationStatusCols "ss" <> " \
+        \  FROM station_status ss \
+        \  WHERE ss.info_station_id = sl.info_station_id \
+        \    AND ss.last_reported >= ? \
+        \    AND ss.last_reported <= ? \
+        \  ORDER BY ss.last_reported DESC, ss.info_reported DESC \
+        \  LIMIT 1 \
+        \) s \
+        \JOIN station_information si \
+        \  ON si.station_id = s.info_station_id \
+        \ AND si.reported = s.info_reported"
+  map unStationInfoStatusRow <$> withDbConnection (\conn -> PG.query conn sql (earliestTime, latestTime))
 
 -- | Expression to query the latest statuses not later than a given time for each station.
 queryStationBeforeExpr :: UTCTime
@@ -242,11 +267,69 @@ mkTime :: UTCTime -> QGenExpr ctxt Postgres s b
 mkTime  = (`cast_` (DataType $ timestampType Nothing True)) . val_
 
 
--- FIXME: ambiguously named; how is this different from 'querySystemStatusAtRange'?
+-- | Internal row decoder for system status aggregate tuples.
+newtype SystemStatusAggRow = SystemStatusAggRow
+  { unSystemStatusAggRow :: (UTCTime, Int32, Int32, Int32, Int32, VehicleTypeCounts) }
+
+instance PG.FromRow SystemStatusAggRow where
+  fromRow = do
+    t   <- PG.field
+    ba  <- PG.field
+    bd  <- PG.field
+    da  <- PG.field
+    dd  <- PG.field
+    vta <- VehicleTypeMixin
+      <$> PG.field <*> PG.field <*> PG.field <*> PG.field
+      <*> PG.field <*> PG.field <*> PG.field <*> PG.field
+      <*> PG.field <*> PG.field <*> PG.field
+    pure $ SystemStatusAggRow (t, ba, bd, da, dd, vta)
+
+-- | Query a single latest system-wide status snapshot using @station_lookup@ and
+-- static partition-pruned exact-key lookups into @station_status@.
+queryCurrentSystemStatusSnapshot :: Database :> es
+                                 => Eff es (Maybe (UTCTime, Int32, Int32, Int32, Int32, VehicleTypeCounts))
+queryCurrentSystemStatusSnapshot = withDbConnection $ \conn -> do
+  maxRows :: [PG.Only (Maybe UTCTime)] <-
+    PG.query_ conn "SELECT MAX(status_last_reported) FROM station_lookup"
+  case maxRows of
+    [PG.Only (Just maxT)] -> do
+      let minT = addUTCTime (-60 * 60 * 24) maxT
+          sql =
+            "SELECT \
+            \  MAX(s.last_reported), \
+            \  COALESCE(SUM(s.num_bikes_available), 0)::int4, \
+            \  COALESCE(SUM(s.num_bikes_disabled), 0)::int4, \
+            \  COALESCE(SUM(s.num_docks_available), 0)::int4, \
+            \  COALESCE(SUM(s.num_docks_disabled), 0)::int4, \
+            \  COALESCE(SUM(s.vehicle_types_available_boost), 0)::int4, \
+            \  COALESCE(SUM(s.vehicle_types_available_iconic), 0)::int4, \
+            \  COALESCE(SUM(s.vehicle_types_available_efit), 0)::int4, \
+            \  COALESCE(SUM(s.vehicle_types_available_efit_g5), 0)::int4, \
+            \  COALESCE(SUM(s.vehicle_types_available_chloe), 0)::int4, \
+            \  COALESCE(SUM(s.vehicle_types_available_cosmo), 0)::int4, \
+            \  COALESCE(SUM(s.vehicle_types_available_astro), 0)::int4, \
+            \  COALESCE(SUM(s.vehicle_types_available_metro), 0)::int4, \
+            \  COALESCE(SUM(s.vehicle_types_available_metro_base), 0)::int4, \
+            \  COALESCE(SUM(s.vehicle_types_available_metro_connected), 0)::int4, \
+            \  COALESCE(SUM(s.vehicle_types_available_trailer), 0)::int4 \
+            \FROM station_lookup sl \
+            \JOIN station_status s \
+            \  ON s.info_station_id = sl.info_station_id \
+            \ AND s.info_reported   = sl.info_reported \
+            \ AND s.last_reported   = sl.status_last_reported \
+            \WHERE sl.status_last_reported >= ? \
+            \  AND sl.status_last_reported <= ? \
+            \  AND s.last_reported >= ? \
+            \  AND s.last_reported <= ? \
+            \HAVING COUNT(*) > 0"
+      rows <- PG.query conn sql (minT, maxT, minT, maxT)
+      pure $ unSystemStatusAggRow <$> listToMaybe rows
+    _ -> pure Nothing
+
+-- | Returns one row per time interval with system-wide summed availability across all stations.
 --
--- Returns one row per time interval. The trailing 8-tuple carries per-vehicle-type sums in the order
--- (boost, iconic, efit, efit_g5, chloe, cosmo, astro, metro) — packaged as a tuple to stay within
--- beam's 8-tuple Beamable limit.
+-- Uses static partition-pruning @last_reported@ bounds over @[minStart, maxEnd)@ and
+-- @CROSS JOIN LATERAL (... ORDER BY last_reported DESC LIMIT 1)@ driven by @station_lookup@.
 querySystemStatusAtRangeQ :: Database :> es
                           => UTCTime -> UTCTime -> Integer
                           -> Eff es [( UTCTime
@@ -254,11 +337,62 @@ querySystemStatusAtRangeQ :: Database :> es
                                      , VehicleTypeCounts
                                      )]
 querySystemStatusAtRangeQ start end increment =
-  map unpackRow <$> (withPostgres . runSelectReturningList . selectWith $
-    querySystemStatusAtRangeExpr start end increment)
-  where
-    unpackRow (t, ba, bd, da, dd, ((b, i, e, eg), (ch, co, a, m), (mb, mc, tr))) =
-      (t, ba, bd, da, dd, VehicleTypeMixin b i e eg ch co a m mb mc tr)
+  case generateTimeRange start end (fromIntegral increment) of
+    [] -> pure []
+    ends -> do
+      let starts   = map (addUTCTime (-60 * fromIntegral increment)) ends
+          minStart = minimum starts
+          maxEnd   = maximum ends
+          sql =
+            "SELECT \
+            \  iv.i_end, \
+            \  COALESCE(SUM(s.num_bikes_available), 0)::int4, \
+            \  COALESCE(SUM(s.num_bikes_disabled), 0)::int4, \
+            \  COALESCE(SUM(s.num_docks_available), 0)::int4, \
+            \  COALESCE(SUM(s.num_docks_disabled), 0)::int4, \
+            \  COALESCE(SUM(s.vehicle_types_available_boost), 0)::int4, \
+            \  COALESCE(SUM(s.vehicle_types_available_iconic), 0)::int4, \
+            \  COALESCE(SUM(s.vehicle_types_available_efit), 0)::int4, \
+            \  COALESCE(SUM(s.vehicle_types_available_efit_g5), 0)::int4, \
+            \  COALESCE(SUM(s.vehicle_types_available_chloe), 0)::int4, \
+            \  COALESCE(SUM(s.vehicle_types_available_cosmo), 0)::int4, \
+            \  COALESCE(SUM(s.vehicle_types_available_astro), 0)::int4, \
+            \  COALESCE(SUM(s.vehicle_types_available_metro), 0)::int4, \
+            \  COALESCE(SUM(s.vehicle_types_available_metro_base), 0)::int4, \
+            \  COALESCE(SUM(s.vehicle_types_available_metro_connected), 0)::int4, \
+            \  COALESCE(SUM(s.vehicle_types_available_trailer), 0)::int4 \
+            \FROM unnest(?::timestamptz[], ?::timestamptz[]) AS iv(i_start, i_end) \
+            \CROSS JOIN station_lookup sl \
+            \CROSS JOIN LATERAL ( \
+            \  SELECT \
+            \    ss.num_bikes_available, \
+            \    ss.num_bikes_disabled, \
+            \    ss.num_docks_available, \
+            \    ss.num_docks_disabled, \
+            \    ss.vehicle_types_available_boost, \
+            \    ss.vehicle_types_available_iconic, \
+            \    ss.vehicle_types_available_efit, \
+            \    ss.vehicle_types_available_efit_g5, \
+            \    ss.vehicle_types_available_chloe, \
+            \    ss.vehicle_types_available_cosmo, \
+            \    ss.vehicle_types_available_astro, \
+            \    ss.vehicle_types_available_metro, \
+            \    ss.vehicle_types_available_metro_base, \
+            \    ss.vehicle_types_available_metro_connected, \
+            \    ss.vehicle_types_available_trailer \
+            \  FROM station_status ss \
+            \  WHERE ss.info_station_id = sl.info_station_id \
+            \    AND ss.last_reported >= ? \
+            \    AND ss.last_reported < ? \
+            \    AND ss.last_reported >= iv.i_start \
+            \    AND ss.last_reported < iv.i_end \
+            \  ORDER BY ss.last_reported DESC \
+            \  LIMIT 1 \
+            \) s \
+            \GROUP BY iv.i_end \
+            \ORDER BY iv.i_end ASC"
+      map unSystemStatusAggRow <$> withDbConnection (\conn ->
+        PG.query conn sql (PG.PGArray starts, PG.PGArray ends, minStart, maxEnd))
 
 {- Expression to query aggregate information from the latest statuses not later than a given time for each station.
 
@@ -297,9 +431,10 @@ querySystemStatusAtRangeExpr :: UTCTime -> UTCTime -> Integer -> With Postgres B
                        )
                      )))
 querySystemStatusAtRangeExpr earliestTime latestTime interval = do
+  let rangeEnds = generateTimeRange earliestTime latestTime (fromIntegral interval)
+      minStart  = addUTCTime (-60 * fromIntegral interval) earliestTime
   timeIntervals <- selecting $
-    values_ $ map (\t -> (mkTime (addUTCTime (-60 * fromIntegral interval) t), mkTime t)) $
-    generateTimeRange earliestTime latestTime (fromIntegral interval)
+    values_ $ map (\t -> (mkTime (addUTCTime (-60 * fromIntegral interval) t), mkTime t)) rangeEnds
 
   pure $ aggregate_ (\(i, s) -> ( group_ i
                                 , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. statusNumBikesAvailable)))
@@ -331,12 +466,17 @@ querySystemStatusAtRangeExpr earliestTime latestTime interval = do
                  ) $ do
       intervals <- reuse timeIntervals
       statuses' <- join_ (bikeshareDb ^. bikeshareStationStatus)
-                (\status -> (status ^. statusLastReported) >=. fst intervals &&. (status ^. statusLastReported) <. snd intervals)
+                (\status -> (status ^. statusLastReported) >=. val_ minStart &&.
+                            (status ^. statusLastReported) <.  val_ latestTime &&.
+                            (status ^. statusLastReported) >=. fst intervals &&.
+                            (status ^. statusLastReported) <.  snd intervals)
       guard_ (uncurry (between_ (statuses' ^. statusLastReported)) intervals)
       pure (intervals, statuses')
 
     latestStatuses <- join_' (bikeshareDb ^. bikeshareStationStatus)
-                      (\status -> (_unInformationStationId . _statusInfoId . _statusCommon) status ==?. (latestStatusKeys ^. _2) &&?. just_ (status ^. statusLastReported) ==?. (latestStatusKeys ^. _3))
+                      (\status -> sqlBool_ ((status ^. statusLastReported) >=. val_ minStart &&. (status ^. statusLastReported) <. val_ latestTime) &&?.
+                                  (_unInformationStationId . _statusInfoId . _statusCommon) status ==?. (latestStatusKeys ^. _2) &&?.
+                                  just_ (status ^. statusLastReported) ==?. (latestStatusKeys ^. _3))
     intervals <- reuse timeIntervals
 
     guard_ (latestStatusKeys ^. _1 ==. snd intervals' &&.
@@ -383,94 +523,74 @@ integrateColumns :: be ~ Postgres
                         )
                       )
 integrateColumns variation = do
-  -- Lag expression
+  -- Lag expression: single CTE projecting only needed columns, no redundant second window or third CTE.
   lagged <- selecting $ do
     let statusForStation = filter_ (filterFor_ variation)
                                    (all_ (bikeshareDb ^. bikeshareStationStatus))
       in withWindow_ (\row -> frame_ (partitionBy_ ((_unInformationStationId . _statusInfoId . _statusCommon) row)) (orderPartitionBy_ ((asc_ . _statusLastReported . _statusCommon) row)) noBounds_)
-                     (\row w -> ( row
-                                , lagWithDefault_ (row ^. statusLastReported) (val_ (1 :: Integer)) (row ^. statusLastReported) `over_` w
-                                )
-                     ) statusForStation
-
-  -- Difference between row values and lagged values
-  withDeltas <- selecting $ do
-    -- Calculate delta between current and previous availability.
-    withWindow_ (\(row, _) -> frame_ (partitionBy_ ((_unInformationStationId . _statusInfoId . _statusCommon) row)) noOrder_ noBounds_)
-       (\(row, pLastReported) _w ->
-           ( row                                                                                  -- _1
-           , as_ @Int32 (timeDelta (row ^. statusLastReported) pLastReported)                     -- _2
-           , ( row ^. statusNumBikesAvailable * timeDelta (row ^. statusLastReported) pLastReported
-             , row ^. statusNumBikesDisabled  * timeDelta (row ^. statusLastReported) pLastReported
-             , row ^. statusNumDocksAvailable * timeDelta (row ^. statusLastReported) pLastReported
-             , row ^. statusNumDocksDisabled  * timeDelta (row ^. statusLastReported) pLastReported
-             )
-           , ( ( row ^. vehicleTypesAvailableBoost          * timeDelta (row ^. statusLastReported) pLastReported
-               , row ^. vehicleTypesAvailableIconic         * timeDelta (row ^. statusLastReported) pLastReported
-               , row ^. vehicleTypesAvailableEfit           * timeDelta (row ^. statusLastReported) pLastReported
-               , row ^. vehicleTypesAvailableEfitG5         * timeDelta (row ^. statusLastReported) pLastReported
-               )
-             , ( row ^. vehicleTypesAvailableChloe          * timeDelta (row ^. statusLastReported) pLastReported
-               , row ^. vehicleTypesAvailableCosmo          * timeDelta (row ^. statusLastReported) pLastReported
-               , row ^. vehicleTypesAvailableAstro          * timeDelta (row ^. statusLastReported) pLastReported
-               , row ^. vehicleTypesAvailableMetro          * timeDelta (row ^. statusLastReported) pLastReported
-               )
-             , ( row ^. vehicleTypesAvailableMetroBase      * timeDelta (row ^. statusLastReported) pLastReported
-               , row ^. vehicleTypesAvailableMetroConnected * timeDelta (row ^. statusLastReported) pLastReported
-               , row ^. vehicleTypesAvailableTrailer        * timeDelta (row ^. statusLastReported) pLastReported
-               )
-             )
-           )
-       ) (reuse lagged)
-  chargings <- selecting $ reuse withDeltas
-
-  pure $ do
-    chargingsSum <-
-      aggregate_ (\( status
-                   , dLastReported
-                   , ( secondsBikesAvailable
-                     , secondsBikesDisabled
-                     , secondsDocksAvailable
-                     , secondsDocksDisabled)
-                   , ( ( secondsBoostAvailable
-                       , secondsIconicAvailable
-                       , secondsEfitAvailable
-                       , secondsEfitG5Available
-                       )
-                     , ( secondsChloeAvailable
-                       , secondsCosmoAvailable
-                       , secondsAstroAvailable
-                       , secondsMetroAvailable
-                       )
-                     , ( secondsMetroBaseAvailable
-                       , secondsMetroConnectedAvailable
-                       , secondsTrailerAvailable
-                       )
-                     )
-                   ) -> ( group_       ((_unInformationStationId . _statusInfoId . _statusCommon) status)
-                        , fromMaybe_ 0 (sum_ dLastReported)
-                        , ( fromMaybe_ 0 (sum_ secondsBikesAvailable)
-                          , fromMaybe_ 0 (sum_ secondsBikesDisabled)
-                          , fromMaybe_ 0 (sum_ secondsDocksAvailable)
-                          , fromMaybe_ 0 (sum_ secondsDocksDisabled)
+                     (\row w ->
+                        ( (_unInformationStationId . _statusInfoId . _statusCommon) row
+                        , row ^. statusLastReported
+                        , lagWithDefault_ (row ^. statusLastReported) (val_ (1 :: Integer)) (row ^. statusLastReported) `over_` w
+                        , ( row ^. statusNumBikesAvailable
+                          , row ^. statusNumBikesDisabled
+                          , row ^. statusNumDocksAvailable
+                          , row ^. statusNumDocksDisabled
                           )
-                        , ( ( fromMaybe_ 0 (sum_ secondsBoostAvailable)
-                            , fromMaybe_ 0 (sum_ secondsIconicAvailable)
-                            , fromMaybe_ 0 (sum_ secondsEfitAvailable)
-                            , fromMaybe_ 0 (sum_ secondsEfitG5Available)
+                        , ( ( row ^. vehicleTypesAvailableBoost
+                            , row ^. vehicleTypesAvailableIconic
+                            , row ^. vehicleTypesAvailableEfit
+                            , row ^. vehicleTypesAvailableEfitG5
                             )
-                          , ( fromMaybe_ 0 (sum_ secondsChloeAvailable)
-                            , fromMaybe_ 0 (sum_ secondsCosmoAvailable)
-                            , fromMaybe_ 0 (sum_ secondsAstroAvailable)
-                            , fromMaybe_ 0 (sum_ secondsMetroAvailable)
+                          , ( row ^. vehicleTypesAvailableChloe
+                            , row ^. vehicleTypesAvailableCosmo
+                            , row ^. vehicleTypesAvailableAstro
+                            , row ^. vehicleTypesAvailableMetro
                             )
-                          , ( fromMaybe_ 0 (sum_ secondsMetroBaseAvailable)
-                            , fromMaybe_ 0 (sum_ secondsMetroConnectedAvailable)
-                            , fromMaybe_ 0 (sum_ secondsTrailerAvailable)
+                          , ( row ^. vehicleTypesAvailableMetroBase
+                            , row ^. vehicleTypesAvailableMetroConnected
+                            , row ^. vehicleTypesAvailableTrailer
                             )
                           )
                         )
-                 ) (reuse chargings)
+                     ) statusForStation
+
+  pure $ do
+    chargingsSum <-
+      aggregate_ (\( stationId
+                   , curLastReported
+                   , prevLastReported
+                   , ( ba, bd, da, dd )
+                   , ( ( b, i, e, eg )
+                     , ( ch, co, a, m )
+                     , ( mb, mc, tr )
+                     )
+                   ) ->
+                     let dt = as_ @Int32 (timeDelta curLastReported prevLastReported)
+                     in ( group_       stationId
+                        , fromMaybe_ 0 (sum_ dt)
+                        , ( fromMaybe_ 0 (sum_ (ba * dt))
+                          , fromMaybe_ 0 (sum_ (bd * dt))
+                          , fromMaybe_ 0 (sum_ (da * dt))
+                          , fromMaybe_ 0 (sum_ (dd * dt))
+                          )
+                        , ( ( fromMaybe_ 0 (sum_ (b  * dt))
+                            , fromMaybe_ 0 (sum_ (i  * dt))
+                            , fromMaybe_ 0 (sum_ (e  * dt))
+                            , fromMaybe_ 0 (sum_ (eg * dt))
+                            )
+                          , ( fromMaybe_ 0 (sum_ (ch * dt))
+                            , fromMaybe_ 0 (sum_ (co * dt))
+                            , fromMaybe_ 0 (sum_ (a  * dt))
+                            , fromMaybe_ 0 (sum_ (m  * dt))
+                            )
+                          , ( fromMaybe_ 0 (sum_ (mb * dt))
+                            , fromMaybe_ 0 (sum_ (mc * dt))
+                            , fromMaybe_ 0 (sum_ (tr * dt))
+                            )
+                          )
+                        )
+                 ) (reuse lagged)
 
     info <- all_ (bikeshareDb ^. bikeshareStationInformation)
     guard_ ((chargingsSum ^. _1) ==. _infoStationId info &&. _infoActive info ==. val_ True)
@@ -490,7 +610,8 @@ integrateColumns variation = do
 queryLatestStatuses :: Q Postgres BikeshareDb s (StationInformationT (QExpr Postgres s), StationStatusT (QExpr Postgres s))
 queryLatestStatuses = do
   info    <- all_ (bikeshareDb ^. bikeshareStationInformation)
-  status  <- -- filter_ (\s -> s ^. statusLastReported >=. (daysAgo_ . val_ . DaysAgo) 1) $
+  status  <- filter_ (\s -> s ^. statusLastReported >=. (daysAgo_ . val_ . DaysAgo) (1 :: Int32)
+                        &&. s ^. statusLastReported <=. (daysAgo_ . val_ . DaysAgo) (-1 :: Int32)) $
              all_ (bikeshareDb ^. bikeshareStationStatus)
   station <- all_ (bikeshareDb ^. bikeshareStationLookup)
 
@@ -618,39 +739,64 @@ queryLatestStatusLookup days = do
 queryLatestInfoLookup :: Maybe DaysAgo -> With Postgres BikeshareDb (Q Postgres BikeshareDb s (StationInformationT (QGenExpr QValueContext Postgres s)))
 queryLatestInfoLookup days = do
   info    <- selecting $ all_ (bikeshareDb ^. bikeshareStationInformation)
-  status  <- selecting $ maybeFilterDaysAgo statusLastReported days $ all_ (bikeshareDb ^. bikeshareStationStatus)
-  station <- selecting $ all_ (bikeshareDb ^. bikeshareStationLookup)
+  station <- selecting $ maybeFilterDaysAgo (to (_unStatusLastReported . _stnLookup)) days $ all_ (bikeshareDb ^. bikeshareStationLookup)
   pure $ do
-    status' <- reuse status
     info' <- reuse info
     station' <- reuse station
-    guard_' (_stnLookup station' `references_'` status')
     guard_' ((_unStatusStationId . _stnLookup) station' `references_'` info')
     pure info'
 
--- | If 'days' is Nothing, don't filter. Otherwise, filter such that 'reportedField' is as recent as 'days' ago.
+-- | If 'days' is Nothing, don't filter. Otherwise, filter such that 'reportedField' is within
+-- @[NOW() - days, NOW() + 1 day]@ so PostgreSQL prunes both historical and future partitions.
 maybeFilterDaysAgo :: Getting (QGenExpr QValueContext Postgres s1 UTCTime) s2 (QGenExpr QValueContext Postgres s1 UTCTime) -> Maybe DaysAgo -> Q Postgres db s1 s2 -> Q Postgres db s1 s2
-maybeFilterDaysAgo reportedField (Just days) = filter_ (\s -> s ^. reportedField >=. (daysAgo_ . val_) days)
+maybeFilterDaysAgo reportedField (Just days) =
+  filter_ (\s -> s ^. reportedField >=. (daysAgo_ . val_) days
+             &&. s ^. reportedField <=. (daysAgo_ . val_ . DaysAgo) (-1 :: Int32))
 maybeFilterDaysAgo _ Nothing                 = id
 
 -- | Query charging infrastructure at given time.
 --
--- Uses the windowed-RANK implementation. A 'pgNubBy_' (DISTINCT ON)
--- variant was A/B-tested against the production mirror and lost on
--- every measurement (~+11 % per-call mean, ~+73 % p95 for the
--- @comp-charging-infra@ endpoint), see @bench-results/STATUS.md@. With
--- the @station_information (station_id, reported DESC, id DESC)@ index
--- the @WindowAgg@ runs in index order and the partitions are small (one
--- row per station), so the DISTINCT ON sort+dedup overhead does not pay
--- off here. Ordering leads with @reported@, not @id@: @id@ is a serial
--- and is not chronological once rows are replayed (a replayed row can
--- get a higher @id@ than a chronologically later one already in the
--- table).
+-- Uses a recursive-CTE loose index scan over distinct @station_id@ values in @station_information@
+-- combined with @CROSS JOIN LATERAL (... ORDER BY reported DESC, id DESC LIMIT 1)@ and an outer
+-- @WHERE si.is_charging_station = true@ filter. This avoids scanning 5.65M inactive history rows,
+-- works even when @station_lookup@ is empty, and accurately excludes stations that were later
+-- converted away from charging.
 queryChargingInfrastructure :: Database :> es
                             => UTCTime
                             -> Eff es (Maybe (Int32, Int32))
-queryChargingInfrastructure atTime = withPostgres . runSelectReturningOne . selectWith $
-  queryChargingInfrastructureE atTime
+queryChargingInfrastructure atTime =
+  withDbConnection $ \conn -> do
+    rows :: [(Int32, Int32)] <- PG.query conn sql (PG.Only atTime)
+    pure (listToMaybe rows)
+  where
+    sql =
+      "WITH RECURSIVE sids AS ( \
+      \  (SELECT station_id FROM station_information ORDER BY station_id ASC LIMIT 1) \
+      \  UNION ALL \
+      \  (SELECT ( \
+      \     SELECT si2.station_id \
+      \     FROM station_information si2 \
+      \     WHERE si2.station_id > sids.station_id \
+      \     ORDER BY si2.station_id ASC \
+      \     LIMIT 1 \
+      \   ) \
+      \   FROM sids \
+      \   WHERE sids.station_id IS NOT NULL) \
+      \) \
+      \SELECT \
+      \  COUNT(*)::int4, \
+      \  COALESCE(SUM(si.capacity), 0)::int4 \
+      \FROM sids \
+      \CROSS JOIN LATERAL ( \
+      \  SELECT info.capacity, info.is_charging_station \
+      \  FROM station_information info \
+      \  WHERE info.station_id = sids.station_id \
+      \    AND info.reported <= ? \
+      \  ORDER BY info.reported DESC, info.id DESC \
+      \  LIMIT 1 \
+      \) si \
+      \WHERE sids.station_id IS NOT NULL \
+      \  AND si.is_charging_station = true"
 
 -- | Expression to query charging infrastructure at given time.
 queryChargingInfrastructureE :: (be ~ Postgres, ctx ~ QValueContext, db ~ BikeshareDb, expr ~ QGenExpr)

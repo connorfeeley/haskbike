@@ -194,15 +194,17 @@ instance (HasSqlValueSyntax be String, Show BeamStationStatusString) => HasSqlVa
   sqlValueSyntax = sqlValueSyntax . show
 
 instance FromField BeamStationStatusString where
-   fromField f mdata = do
-     if typeOid f /= typoid text -- TODO: any way to determine this automatically?
-        then returnError Incompatible f ""
-        else case B.unpack `fmap` mdata of
-               Nothing  -> returnError UnexpectedNull f ""
-               Just dat ->
-                  case [ x | (x,t) <- reads dat, ("","") <- lex t ] of
-                    [x] -> return x
-                    _   -> returnError ConversionFailed f dat
+  fromField f mdata
+    | typeOid f /= typoid text = returnError Incompatible f ""
+    | otherwise = case mdata of
+        Nothing  -> returnError UnexpectedNull f ""
+        Just dat -> case dat of
+          "IN_SERVICE"     -> pure $ BeamStationStatusString AT.InService
+          "MAINTENANCE"    -> pure $ BeamStationStatusString AT.Maintenance
+          "PLANNED"        -> pure $ BeamStationStatusString AT.Planned
+          "END_OF_LIFE"    -> pure $ BeamStationStatusString AT.EndOfLife
+          "NOT_IN_SERVICE" -> pure $ BeamStationStatusString AT.NotInService
+          _                -> returnError ConversionFailed f (B.unpack dat)
 
 instance ToField BeamStationStatusString where
   toField = toField . show

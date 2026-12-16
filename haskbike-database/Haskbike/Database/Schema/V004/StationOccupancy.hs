@@ -137,31 +137,40 @@ extraOccupancyMigrations = extraOccupancyConstraint "station_occupancy" "station
 
 -- | Idempotent UNIQUE constraint on the Beam @StationOccupancyT@
 -- primary-key columns @(station_id, reported, range_start, range_end,
--- empty_thresh, full_thresh)@. Required for the @ON CONFLICT@ clause
--- in @cacheStationOccupancy@: Postgres needs a unique or exclusion
--- constraint on the exact column set named in @ON CONFLICT (...)@, and
--- Beam's @createTable@ does not emit a PK constraint matching its
--- @primaryKey@ definition for this table (the schema was originally
--- generated without it; production-mirror DBs inherit that state). On
--- a fresh DB the constraint name created here is a no-op alongside the
--- Beam-generated PK; on an inherited DB it provides the missing
--- constraint.
+-- empty_thresh, full_thresh)@, range-lookup index, and full-bucket tracking table
+-- @station_occupancy_buckets@ (preventing single-station fills from poisoning
+-- all-stations cache lookups).
+--
+-- Checks @pg_constraint@ before adding the constraint instead of dropping and
+-- recreating it on every startup.
 extraOccupancyKeyMigrations :: IsString a => [a]
-extraOccupancyKeyMigrations = map fromString
-  [ "ALTER TABLE public.station_occupancy DROP CONSTRAINT IF EXISTS uniq_station_occupancy"
-  , T.unpack $
-      "ALTER TABLE public.station_occupancy ADD CONSTRAINT uniq_station_occupancy UNIQUE ("
-      <> T.intercalate ", " ["station_id", "reported", "range_start", "range_end", "empty_thresh", "full_thresh"]
-      <> ")"
+extraOccupancyKeyMigrations = map (fromString . T.unpack)
+  [ "DO $$ BEGIN "
+    <> "IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'uniq_station_occupancy' AND conrelid = 'public.station_occupancy'::regclass) THEN "
+    <> "ALTER TABLE public.station_occupancy ADD CONSTRAINT uniq_station_occupancy UNIQUE ("
+    <> T.intercalate ", " ["station_id", "reported", "range_start", "range_end", "empty_thresh", "full_thresh"]
+    <> "); "
+    <> "END IF; END $$"
+  , "CREATE INDEX IF NOT EXISTS station_occupancy_range_idx ON public.station_occupancy (range_start, range_end, empty_thresh, full_thresh, station_id)"
+  , "CREATE TABLE IF NOT EXISTS public.station_occupancy_buckets ("
+    <> "range_start timestamptz NOT NULL, "
+    <> "range_end timestamptz NOT NULL, "
+    <> "empty_thresh integer NOT NULL, "
+    <> "full_thresh integer NOT NULL, "
+    <> "filled_at timestamptz NOT NULL DEFAULT NOW(), "
+    <> "PRIMARY KEY (range_start, range_end, empty_thresh, full_thresh))"
   ]
 
 extraOccupancyConstraint :: IsString a => T.Text -> T.Text -> T.Text -> [T.Text] -> [T.Text] -> [a]
 extraOccupancyConstraint tableName foreignTableName constraintName columns foreignColumns =
   map (fromString . T.unpack)
-  [ "ALTER TABLE " <> qualifiedTable <> " DROP CONSTRAINT IF EXISTS " <> constraintName
-  , "ALTER TABLE " <> qualifiedTable <> " ADD CONSTRAINT " <> constraintName <>
-    " FOREIGN KEY (" <> columnsList <> ") REFERENCES " <>
-    qualifiedForeignTable <> " (" <> foreignColumnsList <> ") ON UPDATE CASCADE"
+  [ "DO $$ BEGIN "
+    <> "IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = '" <> constraintName
+    <> "' AND conrelid = '" <> qualifiedTable <> "'::regclass) THEN "
+    <> "ALTER TABLE " <> qualifiedTable <> " ADD CONSTRAINT " <> constraintName
+    <> " FOREIGN KEY (" <> columnsList <> ") REFERENCES "
+    <> qualifiedForeignTable <> " (" <> foreignColumnsList <> ") ON UPDATE CASCADE; "
+    <> "END IF; END $$"
   ]
   where
     qualifiedTable        = "public." <> tableName
