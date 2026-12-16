@@ -1,6 +1,6 @@
 cabal-version:      3.0
 name:               haskbike-repl
-version:            5.0.0
+version:            5.1.0
 synopsis:           Interactive REPL runners and exploratory debug helpers for Toronto Bike Share.
 homepage:           https://github.com/connorfeeley/haskbike
 license:            BSD-3-Clause

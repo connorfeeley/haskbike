@@ -230,3 +230,16 @@
   * Add `MetroBase`, `MetroConnected`, and `Trailer` vehicle types.
   * Add sequential `V007` database migration adding `vehicle_types_available_metro_base`, `vehicle_types_available_metro_connected`, and `vehicle_types_available_trailer` to `station_status` and `station_status_changes`.
   * Exclude `Trailer` events from bicycle docking/undocking totals.
+
+## 5.1.0 -- 2026-12-16
+
+* Server
+  * Add mobile-compatible interactive station map at `/visualization/station-map` powered by Leaflet 1.9.4 (CDN and vendored with SRI hashes) and muted OpenStreetMap tiles.
+  * Support searching stations by name, ID, or address, filtering by station type (`All`, `Charging`, `Regular`), inspecting live bike/dock availability in popups, deep-linking via `?station-id=`, and navigating between `/visualization/station-map` and `/visualization/station-status`.
+  * Link the station map from the sidebar, home page, and station status header (`View on Map`).
+  * Add pure `haskbike-server-test` unit test suite for `StationMapPage` and Leaflet external assets.
+* Database & CLI
+  * Use LATERAL as-of lookup, diff historic station information, and paginate query replay.
+  * Align database members.
+* Licensing
+  * Attribute vendored Leaflet 1.9.4 assets under `BSD-2-Clause` in `.reuse/dep5`.
