@@ -34,7 +34,12 @@ instance ToHtml IndexPage where
     div_ [class_ "content"] $ do
       div_ [class_ "pure-u-1 pure-u-md-2-3", style_ "margin: 0 auto; max-width: 800px"] $ do
         contentSubhead "Get Started"
-        p_ $ "Pick a station from the " <> a_ [href_ "/visualization/station-list"] "station list" <> ", then select the time range you want to view."
+        p_ $
+          "Pick a station from the "
+            <> a_ [href_ "/visualization/station-list"] "station list"
+            <> " or "
+            <> a_ [href_ "/visualization/station-map"] "station map"
+            <> ", then select the time range you want to view."
 
         contentSubhead "About"
         p_ "I started collecting station-level data from Toronto's Bike Share API so that I could get a historical view of the system's usage. I've been collecting data about every station in the network roughly every 30s, since September 24th, 2023." <> br_ []

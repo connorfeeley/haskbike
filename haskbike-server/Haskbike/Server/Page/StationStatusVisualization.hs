@@ -35,6 +35,7 @@ data StationStatusVisualizationPage where
                                     , _statusVisPageTimeZone       :: TimeZone
                                     , _statusVisPageCurrentUtc     :: UTCTime
                                     , _statusVisPageDataLink       :: Link
+                                    , _statusVisPageMapLink        :: Link
                                     , _statusVisPageExternalAssets :: ExternalAssetLocation
                                     } -> StationStatusVisualizationPage
 
@@ -54,6 +55,8 @@ instance ToHtml StationStatusVisualizationPage where
     div_ [class_ "header"] $ do
       h1_ [] (toHtml (mkPageTitle (_statusVisPageStationId params) (_infoName inf)))
       h2_ [] ((toHtml . dateHeader) times')
+      p_ [style_ "margin: 0.75em 0 1em;"] $
+        a_ [href_ ("/" <> toUrlPiece (_statusVisPageMapLink params)), class_ "pure-button"] "View on Map"
     br_ []
     div_ [class_ "content"] $ do
       -- Informational headers

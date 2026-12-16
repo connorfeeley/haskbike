@@ -76,6 +76,7 @@ renderMenu params =
       ul_ [class_ "pure-menu-list"] $ do
         navLink "/" "Home"
         navLink "/visualization/station-list" "Station List"
+        navLink "/visualization/station-map" "Station Map"
         navLink "/visualization/station-occupancy" "Station Occupancy"
         navLink "/visualization/system-status" "System Status"
         navLink "/visualization/system-information" "System Information"

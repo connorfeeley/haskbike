@@ -21,6 +21,7 @@ import           Haskbike.Server.Page.List.StationList
 import           Haskbike.Server.Page.PerformanceCSV
 import           Haskbike.Server.Page.QueryHistory
 import           Haskbike.Server.Page.SideMenu
+import           Haskbike.Server.Page.StationMap
 import           Haskbike.Server.Page.StationStatusVisualization
 import           Haskbike.Server.Page.SystemInfoVisualization
 import           Haskbike.Server.Page.SystemStatusVisualization
@@ -55,6 +56,11 @@ data VisualizationRoutesAPI mode where
           :> QueryParam "start-time"   LocalTime
           :> QueryParam "end-time"     LocalTime
           :> Get '[HTML] (PureSideMenu (StationList [(StationInformation, StationStatus, DB.EmptyFull)]))
+    , stationMap :: mode :-
+        "station-map"
+          :> QueryParam "station-id" Int
+          :> QueryParam "end-time"   LocalTime
+          :> Get '[HTML] (PureSideMenu StationMapPage)
     , systemInfo :: mode :-
         "system-information"
           :> QueryParam "start-time" LocalTime :> QueryParam "end-time" LocalTime

@@ -1,0 +1,566 @@
+#main:has(.station-map-content) {
+  height: 100vh;
+  height: 100dvh;
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: 12px 16px 16px;
+}
+
+.header.station-map-header {
+  width: 100%;
+  flex: 0 0 auto;
+  padding: 8px 16px 10px;
+  border-bottom: 1px solid #e5e7eb;
+  text-align: center;
+}
+
+.header.station-map-header h1 {
+  margin: 0;
+  padding: 0;
+  font-size: 26px;
+  line-height: 1.2;
+  font-weight: 400;
+  color: #1f2937;
+}
+
+/* Override side-menu.css .content and haskbike.css global * reset cleanly */
+.content.station-map-content {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+  width: 100%;
+  margin: 0;
+  padding: 10px 0 0;
+  gap: 10px;
+  line-height: 1.4;
+  font-size: 14px;
+  color: #1f2937;
+}
+
+/* Toolbar sits above map wrapper (z-index 2 > 1) and below mobile menu controls (10 / 1000) */
+.station-map-toolbar {
+  position: relative;
+  z-index: 2;
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+  padding: 0;
+  margin: 0;
+  font-size: 14px;
+}
+
+.station-map-search-wrap {
+  position: relative;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.station-map-toolbar .station-map-search-input {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 14px;
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.3;
+  color: #111827;
+  background-color: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 9999px;
+  outline: none;
+  -webkit-appearance: none;
+}
+
+.station-map-toolbar .station-map-search-input:focus {
+  border-color: #0b4f8a;
+  box-shadow: 0 0 0 3px rgba(11, 79, 138, 0.16);
+}
+
+.station-map-search-results {
+  display: none;
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 5;
+  list-style: none;
+  margin: 0;
+  padding: 4px 0;
+  background-color: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.16);
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.station-map-search-results.is-open {
+  display: block;
+}
+
+.station-map-search-result {
+  margin: 0;
+  padding: 0;
+}
+
+.station-map-search-result-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 2px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  margin: 0;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid #f1f5f9;
+  color: #111827;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1.3;
+}
+
+.station-map-search-result:last-child .station-map-search-result-btn {
+  border-bottom: none;
+}
+
+.station-map-search-result-btn:hover,
+.station-map-search-result-btn:focus,
+.station-map-search-result.is-active .station-map-search-result-btn {
+  background-color: #eff6ff;
+  outline: none;
+}
+
+.station-map-search-result-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.station-map-search-result-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: #111827;
+}
+
+.station-map-search-result-id {
+  flex: 0 0 auto;
+  font-size: 12px;
+  color: #64748b;
+}
+
+.station-map-search-result-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.station-map-search-result-counts {
+  font-size: 12px;
+  color: #475569;
+}
+
+.station-map-search-result-tag {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  background-color: #dbeafe;
+  color: #0b4f8a;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.station-map-search-empty {
+  padding: 12px 14px;
+  font-size: 14px;
+  color: #64748b;
+}
+
+.station-map-filters {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.station-map-filter-option {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 8px 14px;
+  margin: 0;
+  border: 1px solid #cbd5e1;
+  border-radius: 9999px;
+  background-color: #f8fafc;
+  color: #334155;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.station-map-filter-option input[type="radio"] {
+  margin: 0;
+  accent-color: #0b4f8a;
+  width: 15px;
+  height: 15px;
+  cursor: pointer;
+}
+
+.station-map-filter-option span {
+  font-size: 14px;
+  line-height: 1.2;
+}
+
+.station-map-filter-option:has(input:checked) {
+  background-color: #e0f2fe;
+  border-color: #0b4f8a;
+  color: #0b4f8a;
+  font-weight: 600;
+}
+
+.station-map-status {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: #475569;
+  white-space: nowrap;
+}
+
+.station-map-status--error {
+  color: #b91c1c;
+  font-weight: 600;
+}
+
+.station-map-error-text {
+  font-size: 13px;
+}
+
+.station-map-retry-btn {
+  min-height: 44px;
+  padding: 6px 14px;
+  border: 1px solid #b91c1c;
+  border-radius: 6px;
+  background-color: #fef2f2;
+  color: #991b1b;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.station-map-retry-btn:hover,
+.station-map-retry-btn:focus {
+  background-color: #fee2e2;
+}
+
+/* Map wrapper isolates Leaflet's internal z-index (400-1000) from side-menu (.menu-link z:10, #menu z:1000) */
+.station-map-wrapper {
+  position: relative;
+  z-index: 1;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 420px;
+  width: 100%;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  overflow: hidden;
+  background-color: #f8fafc;
+}
+
+.station-map-canvas {
+  flex: 1 1 auto;
+  min-height: 380px;
+  width: 100%;
+}
+
+.station-map-wrapper .leaflet-tile-pane {
+  filter: saturate(0.45) contrast(0.95) brightness(1.04);
+}
+
+/* Legend bar below the canvas so it never obscures markers or attribution */
+.station-map-legend {
+  flex: 0 0 auto;
+  padding: 8px 12px;
+  margin: 0;
+  background-color: #ffffff;
+  border-top: 1px solid #e2e8f0;
+  font-size: 13px;
+  line-height: 1.3;
+  color: #334155;
+}
+
+.station-map-legend-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.station-map-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+}
+
+.station-map-legend-swatch {
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.5px solid #475569;
+}
+
+.station-map-legend-swatch--charging {
+  width: 13px;
+  height: 13px;
+  background-color: #ffffff;
+  border: 2.5px solid #0b4f8a;
+}
+
+.station-map-legend-label {
+  font-size: 13px;
+  color: #334155;
+}
+
+/* Counteract haskbike.css * reset and clamp popup width on narrow screens */
+.station-map-wrapper .leaflet-popup-content {
+  margin: 12px 18px 12px 14px;
+  max-width: min(280px, 78vw);
+  min-width: 210px;
+  font-size: 14px;
+  line-height: 1.4;
+  color: #1f2937;
+}
+
+.station-map-popup {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.station-map-popup-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding-right: 14px;
+}
+
+.station-map-popup-title {
+  margin: 0;
+  padding: 0;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: #111827;
+  overflow-wrap: anywhere;
+}
+
+.station-map-popup-id {
+  flex: 0 0 auto;
+  font-size: 12px;
+  font-weight: 600;
+  color: #64748b;
+}
+
+.station-map-popup-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.station-map-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.station-map-badge--charging {
+  background-color: #dbeafe;
+  color: #0b4f8a;
+}
+
+.station-map-badge--regular {
+  background-color: #f1f5f9;
+  color: #475569;
+}
+
+.station-map-badge--meta {
+  background-color: #fef3c7;
+  color: #92400e;
+}
+
+.station-map-badge--oos {
+  background-color: #fee2e2;
+  color: #991b1b;
+}
+
+.station-map-popup-stats {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 6px 0;
+  border-top: 1px solid #e5e7eb;
+  border-bottom: 1px solid #e5e7eb;
+}
+
+.station-map-popup-stat-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+}
+
+.station-map-popup-stat-label {
+  font-size: 13px;
+  color: #4b5563;
+}
+
+.station-map-popup-stat-value {
+  text-align: right;
+  font-size: 13px;
+  color: #111827;
+}
+
+.station-map-popup-stat-number {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.station-map-popup-stat-detail {
+  display: block;
+  font-size: 11px;
+  color: #64748b;
+}
+
+.station-map-wrapper a.station-map-popup-cta {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 14px;
+  margin-top: 2px;
+  border-radius: 8px;
+  background-color: #0b4f8a;
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: center;
+  text-decoration: none;
+}
+
+.station-map-wrapper a.station-map-popup-cta:hover,
+.station-map-wrapper a.station-map-popup-cta:focus {
+  background-color: #083d6b;
+  color: #ffffff;
+}
+
+/* Keep Leaflet attribution legible under haskbike.css * reset */
+.station-map-wrapper .leaflet-control-attribution,
+.station-map-wrapper .leaflet-control-attribution a {
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.station-map-wrapper .leaflet-control-attribution {
+  padding: 2px 6px;
+}
+
+.station-map-wrapper .leaflet-control-zoom a {
+  font-size: 18px;
+}
+
+@media (max-width: 600px) {
+  #main:has(.station-map-content) {
+    height: auto;
+    min-height: 100vh;
+    min-height: 100dvh;
+    padding: 8px 10px 10px;
+  }
+
+  .header.station-map-header {
+    padding: 6px 52px 8px;
+  }
+
+  .header.station-map-header h1 {
+    font-size: 20px;
+  }
+
+  .content.station-map-content {
+    padding: 8px 0 0;
+    gap: 8px;
+  }
+
+  .station-map-toolbar {
+    gap: 8px;
+  }
+
+  .station-map-search-wrap {
+    flex: 1 1 100%;
+  }
+
+  .station-map-filters {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .station-map-filter-option {
+    width: 100%;
+    padding: 8px 6px;
+  }
+
+  .station-map-status {
+    margin-left: 0;
+    width: 100%;
+    justify-content: space-between;
+    white-space: normal;
+  }
+
+  .station-map-wrapper {
+    min-height: 420px;
+  }
+
+  .station-map-legend {
+    padding: 6px 10px;
+  }
+
+  .station-map-legend-list {
+    gap: 6px 12px;
+  }
+
+  .station-map-legend-label {
+    font-size: 12px;
+  }
+}
