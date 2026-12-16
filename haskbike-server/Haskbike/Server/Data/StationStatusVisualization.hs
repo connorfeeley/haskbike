@@ -4,6 +4,7 @@ module Haskbike.Server.Data.StationStatusVisualization
      ( StationStatusVisualization (..)
      , dedupStationStatusVis
      , fromBeamStationStatusToVisJSON
+     , fromVisRowToVisJSON
      , generateJsonDataSource
      , generateJsonDataSourceFactor
      , generateJsonDataSourceIntegral
@@ -151,6 +152,28 @@ fromBeamStationStatusToVisJSON status =
                              }
 
 
+-- | Convert from a slim 'StationStatusVisRow' directly to 'StationStatusVisualization'.
+fromVisRowToVisJSON :: Int -> StationStatusVisRow -> StationStatusVisualization
+fromVisRowToVisJSON stationId row =
+  StationStatusVisualization
+    { _statusVisStationId       = Just stationId
+    , _statusVisLastReported    = _ssvrLastReported row
+    , _statusVisChargingStation = _ssvrIsCharging row
+    , _statusVisBikesAvailable  = fromIntegral (_ssvrBikesAvailable row)
+    , _statusVisBikesDisabled   = fromIntegral (_ssvrBikesDisabled row)
+    , _statusVisDocksAvailable  = fromIntegral (_ssvrDocksAvailable row)
+    , _statusVisDocksDisabled   = fromIntegral (_ssvrDocksDisabled row)
+    , _statusVisAvailableBoost  = fromIntegral (_ssvrAvailableBoost row)
+    , _statusVisAvailableIconic = fromIntegral (_ssvrAvailableIconic row)
+    , _statusVisAvailableEfit   = fromIntegral (_ssvrAvailableEfit row)
+    , _statusVisAvailableEfitG5 = fromIntegral (_ssvrAvailableEfitG5 row)
+    , _statusVisAvailableChloe  = fromIntegral (_ssvrAvailableChloe row)
+    , _statusVisAvailableCosmo  = fromIntegral (_ssvrAvailableCosmo row)
+    , _statusVisAvailableAstro  = fromIntegral (_ssvrAvailableAstro row)
+    , _statusVisAvailableMetro  = fromIntegral (_ssvrAvailableMetro row)
+    }
+
+
 generateJsonDataSource :: (Database :> es, Log :> es, Reader ServerConfig :> es, Reader TimeZone :> es, IOE :> es) => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> Eff es [StationStatusVisualization]
 generateJsonDataSource (Just stationId) startTime endTime = do
   logDebug $ "Generating JSON data source for station " <> showt stationId <> ": " <> (T.pack . show) startTime <> " to " <> (T.pack . show) endTime
@@ -159,9 +182,9 @@ generateJsonDataSource (Just stationId) startTime endTime = do
 
   let params = StatusDataParams tz currentUtc (TimePair startTime endTime tz currentUtc)
   let range = enforceTimeRangeBounds params
-  result <- statusBetween stationId (localTimeToUTC tz (earliestTime  range)) (localTimeToUTC tz (latestTime range))
+  result <- statusBetweenVisDedup stationId (localTimeToUTC tz (earliestTime range)) (localTimeToUTC tz (latestTime range))
 
-  pure . dedupStationStatusVis $ map fromBeamStationStatusToVisJSON result
+  pure $ map (fromVisRowToVisJSON stationId) result
 
 generateJsonDataSource Nothing startTime endTime = do
   logDebug $ "Generating JSON data source for system: " <> " " <> (T.pack . show) startTime <> " to " <> (T.pack . show) endTime

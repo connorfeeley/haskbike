@@ -7,7 +7,8 @@
 -- | This module contains expressions for querying the database.
 
 module Haskbike.Database.Expressions
-     ( disabledDocksExpr
+     ( StationStatusVisRow (..)
+     , disabledDocksExpr
      , infoByIdE
      , infoByIdQ
      , insertStationInformationExpr
@@ -35,6 +36,7 @@ module Haskbike.Database.Expressions
      , querySystemStatusAtRangeQ
      , statusBetween
      , statusBetweenExpr
+     , statusBetweenVisDedup
      , statusInfoBetweenExpr
      , systemStatusBetweenExpr
      , timeDelta
@@ -113,6 +115,125 @@ statusBetween stationId startTime endTime = do
   withPostgres .
     runSelectReturningList . select $ -- limit_ 10000 $
     statusBetweenExpr (fromIntegral stationId) startTime endTime
+
+
+-- | Slim projection of a @station_status@ row containing only the 14 columns
+-- needed for single-station visualization (avoiding decoding the other 12
+-- unused columns and Beam's per-row 'FromBackendRow' overhead).
+data StationStatusVisRow = StationStatusVisRow
+  { _ssvrLastReported    :: !UTCTime
+  , _ssvrIsCharging      :: !Bool
+  , _ssvrBikesAvailable  :: !Int32
+  , _ssvrBikesDisabled   :: !Int32
+  , _ssvrDocksAvailable  :: !Int32
+  , _ssvrDocksDisabled   :: !Int32
+  , _ssvrAvailableBoost  :: !Int32
+  , _ssvrAvailableIconic :: !Int32
+  , _ssvrAvailableEfit   :: !Int32
+  , _ssvrAvailableEfitG5 :: !Int32
+  , _ssvrAvailableChloe  :: !Int32
+  , _ssvrAvailableCosmo  :: !Int32
+  , _ssvrAvailableAstro  :: !Int32
+  , _ssvrAvailableMetro  :: !Int32
+  } deriving (Show, Eq)
+
+instance PG.FromRow StationStatusVisRow where
+  fromRow =
+    StationStatusVisRow
+      <$> PG.field <*> PG.field <*> PG.field <*> PG.field
+      <*> PG.field <*> PG.field <*> PG.field <*> PG.field
+      <*> PG.field <*> PG.field <*> PG.field <*> PG.field
+      <*> PG.field <*> PG.field
+
+-- | Query deduplicated single-station status rows for visualization between
+-- @[startTime, endTime]@ directly via @postgresql-simple@.
+--
+-- Projects only the 14 columns rendered by @StationStatusVisualization@ and
+-- performs lossless @StepAfter@ consecutive-unchanged deduplication in
+-- PostgreSQL using @LAG()@ / @LEAD()@ window functions — always preserving
+-- the first row, every row where any plotted count or charging flag changed,
+-- and the final row. Uses static @last_reported >= ? AND last_reported <= ?@
+-- bounds for PostgreSQL partition pruning and index-ordered scans.
+statusBetweenVisDedup :: Database :> es => Int -> UTCTime -> UTCTime -> Eff es [StationStatusVisRow]
+statusBetweenVisDedup stationId startTime endTime =
+  withDbConnection (\conn -> PG.query conn sql (fromIntegral stationId :: Int32, startTime, endTime))
+  where
+    sql = fromString
+      "WITH distinct_status AS ( \
+      \  SELECT DISTINCT ON (s.last_reported) \
+      \    s.last_reported, \
+      \    s.is_charging_station, \
+      \    s.num_bikes_available, \
+      \    s.num_bikes_disabled, \
+      \    s.num_docks_available, \
+      \    s.num_docks_disabled, \
+      \    s.vehicle_types_available_boost, \
+      \    s.vehicle_types_available_iconic, \
+      \    s.vehicle_types_available_efit, \
+      \    s.vehicle_types_available_efit_g5, \
+      \    s.vehicle_types_available_chloe, \
+      \    s.vehicle_types_available_cosmo, \
+      \    s.vehicle_types_available_astro, \
+      \    s.vehicle_types_available_metro \
+      \  FROM station_status s \
+      \  WHERE s.info_station_id = ? \
+      \    AND s.last_reported >= ? \
+      \    AND s.last_reported <= ? \
+      \  ORDER BY s.last_reported ASC, s.info_reported DESC \
+      \), \
+      \windowed AS ( \
+      \  SELECT \
+      \    d.*, \
+      \    LAG(d.last_reported)                   OVER w AS prev_ts, \
+      \    LEAD(d.last_reported)                  OVER w AS next_ts, \
+      \    LAG(d.is_charging_station)             OVER w AS prev_charging, \
+      \    LAG(d.num_bikes_available)             OVER w AS prev_bikes_avail, \
+      \    LAG(d.num_bikes_disabled)              OVER w AS prev_bikes_dis, \
+      \    LAG(d.num_docks_available)             OVER w AS prev_docks_avail, \
+      \    LAG(d.num_docks_disabled)              OVER w AS prev_docks_dis, \
+      \    LAG(d.vehicle_types_available_boost)   OVER w AS prev_boost, \
+      \    LAG(d.vehicle_types_available_iconic)  OVER w AS prev_iconic, \
+      \    LAG(d.vehicle_types_available_efit)    OVER w AS prev_efit, \
+      \    LAG(d.vehicle_types_available_efit_g5) OVER w AS prev_efit_g5, \
+      \    LAG(d.vehicle_types_available_chloe)   OVER w AS prev_chloe, \
+      \    LAG(d.vehicle_types_available_cosmo)   OVER w AS prev_cosmo, \
+      \    LAG(d.vehicle_types_available_astro)   OVER w AS prev_astro, \
+      \    LAG(d.vehicle_types_available_metro)   OVER w AS prev_metro \
+      \  FROM distinct_status d \
+      \  WINDOW w AS (ORDER BY d.last_reported ASC) \
+      \) \
+      \SELECT \
+      \  last_reported, \
+      \  is_charging_station, \
+      \  num_bikes_available, \
+      \  num_bikes_disabled, \
+      \  num_docks_available, \
+      \  num_docks_disabled, \
+      \  vehicle_types_available_boost, \
+      \  vehicle_types_available_iconic, \
+      \  vehicle_types_available_efit, \
+      \  vehicle_types_available_efit_g5, \
+      \  vehicle_types_available_chloe, \
+      \  vehicle_types_available_cosmo, \
+      \  vehicle_types_available_astro, \
+      \  vehicle_types_available_metro \
+      \FROM windowed \
+      \WHERE prev_ts IS NULL \
+      \   OR next_ts IS NULL \
+      \   OR is_charging_station             IS DISTINCT FROM prev_charging \
+      \   OR num_bikes_available             IS DISTINCT FROM prev_bikes_avail \
+      \   OR num_bikes_disabled              IS DISTINCT FROM prev_bikes_dis \
+      \   OR num_docks_available             IS DISTINCT FROM prev_docks_avail \
+      \   OR num_docks_disabled              IS DISTINCT FROM prev_docks_dis \
+      \   OR vehicle_types_available_boost   IS DISTINCT FROM prev_boost \
+      \   OR vehicle_types_available_iconic  IS DISTINCT FROM prev_iconic \
+      \   OR vehicle_types_available_efit    IS DISTINCT FROM prev_efit \
+      \   OR vehicle_types_available_efit_g5 IS DISTINCT FROM prev_efit_g5 \
+      \   OR vehicle_types_available_chloe   IS DISTINCT FROM prev_chloe \
+      \   OR vehicle_types_available_cosmo   IS DISTINCT FROM prev_cosmo \
+      \   OR vehicle_types_available_astro   IS DISTINCT FROM prev_astro \
+      \   OR vehicle_types_available_metro   IS DISTINCT FROM prev_metro \
+      \ORDER BY last_reported ASC"
 
 
 -- | Expression to query the statuses for a station between two times.

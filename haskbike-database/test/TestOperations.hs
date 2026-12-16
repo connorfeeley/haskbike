@@ -17,6 +17,7 @@ module TestOperations
      , unit_queryStatusFactors
      , unit_stationEmptyTime
      , unit_stationEmptyTimeExported
+     , unit_statusBetweenVisDedupEquivalence
      ) where
 
 import           Control.Lens                                  ( (^.) )
@@ -41,8 +42,9 @@ import           Haskbike.Database.BikeShare                   ( bikeshareDb, bi
                                                                  bikeshareStationStatusChanges, migrateDB )
 import           Haskbike.Database.EndpointQueried             ( EndpointQueried (..) )
 import           Haskbike.Database.EventCounts
-import           Haskbike.Database.Expressions                 ( infoByIdQ, queryChargingInfrastructure,
-                                                                 queryStationBefore )
+import           Haskbike.Database.Expressions                 ( StationStatusVisRow (..), infoByIdQ,
+                                                                 queryChargingInfrastructure, queryStationBefore,
+                                                                 statusBetween, statusBetweenVisDedup )
 import           Haskbike.Database.Operations
 import           Haskbike.Database.Operations.Factors
 import           Haskbike.Database.Operations.QueryHistory     ( queryHistory, queryHistoryBetween )
@@ -51,7 +53,15 @@ import           Haskbike.Database.StatusVariationQuery
 import           Haskbike.Database.Tables.QueryLogs            ( QueryResult (..) )
 import           Haskbike.Database.Tables.StationInformation
 import           Haskbike.Database.Tables.StationOccupancy
-import           Haskbike.Database.Tables.StationStatus        ( statusLastReported, statusNumBikesAvailable )
+import           Haskbike.Database.Tables.StationStatus        ( StationStatus, statusIsChargingStation,
+                                                                 statusLastReported, statusNumBikesAvailable,
+                                                                 statusNumBikesDisabled, statusNumDocksAvailable,
+                                                                 statusNumDocksDisabled, vehicleTypesAvailableAstro,
+                                                                 vehicleTypesAvailableBoost, vehicleTypesAvailableChloe,
+                                                                 vehicleTypesAvailableCosmo, vehicleTypesAvailableEfit,
+                                                                 vehicleTypesAvailableEfitG5,
+                                                                 vehicleTypesAvailableIconic,
+                                                                 vehicleTypesAvailableMetro )
 import           Haskbike.Database.Test.Utils
 import           Haskbike.Effects.Database                     ( Database, withPostgres )
 import           Haskbike.Effects.Log                          ( Log )
@@ -429,3 +439,116 @@ unit_newQueryHelpersAndFixes = withTempDbM Silent setupTestDatabase $ do
   emptyChanges <- queryTableNonEmpty bikeshareStationStatusChanges
   liftIO $ assertEqual "station_status_changes initially empty" False emptyChanges
   void migrateDB
+
+
+-- | Verify that 'statusBetweenVisDedup' (SQL LAG/LEAD dedup + 14-column slim projection)
+-- produces the exact same rows as Beam 'statusBetween' followed by Haskell-side
+-- @StepAfter@ deduplication, on both real exported data and synthetic edge cases.
+unit_statusBetweenVisDedupEquivalence :: IO ()
+unit_statusBetweenVisDedupEquivalence = do
+  -- 1. Real exported 24h dataset for station 7001.
+  withTempDbM Silent initExported $ do
+    let tStart = UTCTime (fromGregorian 2024 01 03) (timeOfDayToTime (TimeOfDay 0 0 0))
+        tEnd   = UTCTime (fromGregorian 2024 01 04) (timeOfDayToTime (TimeOfDay 0 0 0))
+    rawRows   <- statusBetween 7001 tStart tEnd
+    dedupRows <- statusBetweenVisDedup 7001 tStart tEnd
+    let expected = hsDedup (map beamToVisRow rawRows)
+    liftIO $ do
+      assertBool "Exported dataset should shrink meaningfully under dedup" (length dedupRows < length rawRows)
+      assertEqual "SQL dedup matches Haskell dedup on exported 7001 data" expected dedupRows
+
+  -- 2. Synthetic edge cases: 0 rows, 1 row, 2 identical rows, flat tail, state transitions,
+  -- and duplicate last_reported across two info_reported revisions.
+  withTempDbM Silent setupTestDatabase $ do
+    let tInfo1 = UTCTime (fromGregorian 2024 06 01) 0
+        tInfo2 = UTCTime (fromGregorian 2024 06 01) 300
+        infoA  = manualStationInformation { AT.infoStationId = 7100, AT.infoName = "Dedup A" }
+        infoB  = manualStationInformation { AT.infoStationId = 7100, AT.infoName = "Dedup B" }
+        mkS t bikes docks efit =
+          stationStatusFromSimple baseStatus (StationStatusSimple 7100 t 0 bikes 0 docks 0 bikes efit 0)
+        t1 = UTCTime (fromGregorian 2024 06 01) 60
+        t2 = UTCTime (fromGregorian 2024 06 01) 120
+        t3 = UTCTime (fromGregorian 2024 06 01) 180
+        t4 = UTCTime (fromGregorian 2024 06 01) 240
+        t5 = UTCTime (fromGregorian 2024 06 01) 360
+        t6 = UTCTime (fromGregorian 2024 06 01) 420
+    void $ insertStationInformation [(tInfo1, infoA)]
+    void $ insertStationStatus
+      [ mkS t1 5 10 1 -- first (kept)
+      , mkS t2 5 10 1 -- identical (dropped)
+      , mkS t3 6  9 1 -- changed bikes/docks (kept)
+      , mkS t4 6  9 2 -- changed efit only (kept)
+      , mkS t5 6  9 2 -- identical middle (dropped when t6 exists)
+      ]
+    -- Insert second info revision and a second status at t5 (duplicate last_reported) plus flat tail t6.
+    void $ insertStationInformation [(tInfo2, infoB)]
+    void $ insertStationStatus
+      [ mkS t5 6  9 2 -- duplicate last_reported with newer info_reported
+      , mkS t6 6  9 2 -- flat tail (kept!)
+      ]
+
+    -- Empty window (0 rows)
+    r0 <- statusBetweenVisDedup 7100 (UTCTime (fromGregorian 2024 05 01) 0) (UTCTime (fromGregorian 2024 05 02) 0)
+    liftIO $ assertEqual "0 rows" [] r0
+
+    -- Single-row window (1 row)
+    r1 <- statusBetweenVisDedup 7100 t1 t1
+    liftIO $ assertEqual "1 row" [t1] (map _ssvrLastReported r1)
+
+    -- Two identical rows (both first and last kept)
+    r2 <- statusBetweenVisDedup 7100 t1 t2
+    liftIO $ assertEqual "2 identical rows kept" [t1, t2] (map _ssvrLastReported r2)
+
+    -- Full window: t1 (first), t3 (change), t4 (efit change), t6 (flat tail); t2 & duplicate t5 dropped.
+    rFull    <- statusBetweenVisDedup 7100 t1 t6
+    rawFull  <- statusBetween 7100 t1 t6
+    liftIO $ do
+      assertEqual "Full window timestamps" [t1, t3, t4, t6] (map _ssvrLastReported rFull)
+      assertEqual "SQL dedup matches Haskell dedup on synthetic edge cases" (hsDedup (map beamToVisRow rawFull)) rFull
+  where
+    initExported = setupTestDatabase >> initDBWithExportedDataDate (Just 7001) (fromGregorian 2024 01 03) (fromGregorian 2024 01 04)
+
+    beamToVisRow :: StationStatus -> StationStatusVisRow
+    beamToVisRow s = StationStatusVisRow
+      { _ssvrLastReported    = s ^. statusLastReported
+      , _ssvrIsCharging      = s ^. statusIsChargingStation
+      , _ssvrBikesAvailable  = s ^. statusNumBikesAvailable
+      , _ssvrBikesDisabled   = s ^. statusNumBikesDisabled
+      , _ssvrDocksAvailable  = s ^. statusNumDocksAvailable
+      , _ssvrDocksDisabled   = s ^. statusNumDocksDisabled
+      , _ssvrAvailableBoost  = s ^. vehicleTypesAvailableBoost
+      , _ssvrAvailableIconic = s ^. vehicleTypesAvailableIconic
+      , _ssvrAvailableEfit   = s ^. vehicleTypesAvailableEfit
+      , _ssvrAvailableEfitG5 = s ^. vehicleTypesAvailableEfitG5
+      , _ssvrAvailableChloe  = s ^. vehicleTypesAvailableChloe
+      , _ssvrAvailableCosmo  = s ^. vehicleTypesAvailableCosmo
+      , _ssvrAvailableAstro  = s ^. vehicleTypesAvailableAstro
+      , _ssvrAvailableMetro  = s ^. vehicleTypesAvailableMetro
+      }
+
+    sameState :: StationStatusVisRow -> StationStatusVisRow -> Bool
+    sameState a b =
+         _ssvrIsCharging      a == _ssvrIsCharging      b
+      && _ssvrBikesAvailable  a == _ssvrBikesAvailable  b
+      && _ssvrBikesDisabled   a == _ssvrBikesDisabled   b
+      && _ssvrDocksAvailable  a == _ssvrDocksAvailable  b
+      && _ssvrDocksDisabled   a == _ssvrDocksDisabled   b
+      && _ssvrAvailableBoost  a == _ssvrAvailableBoost  b
+      && _ssvrAvailableIconic a == _ssvrAvailableIconic b
+      && _ssvrAvailableEfit   a == _ssvrAvailableEfit   b
+      && _ssvrAvailableEfitG5 a == _ssvrAvailableEfitG5 b
+      && _ssvrAvailableChloe  a == _ssvrAvailableChloe  b
+      && _ssvrAvailableCosmo  a == _ssvrAvailableCosmo  b
+      && _ssvrAvailableAstro  a == _ssvrAvailableAstro  b
+      && _ssvrAvailableMetro  a == _ssvrAvailableMetro  b
+
+    hsDedup :: [StationStatusVisRow] -> [StationStatusVisRow]
+    hsDedup []       = []
+    hsDedup [x]      = [x]
+    hsDedup (x : xs) = x : go x xs
+      where
+        go _    []           = []
+        go _    [lastEl]     = [lastEl]
+        go prev (cur : rest)
+          | sameState prev cur = go prev rest
+          | otherwise          = cur : go cur rest
