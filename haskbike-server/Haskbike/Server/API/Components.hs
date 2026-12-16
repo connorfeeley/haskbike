@@ -9,16 +9,16 @@ module Haskbike.Server.API.Components
      , componentsHandler
      ) where
 
-import           Colog
-
-import           Control.Monad.Catch                                     ( MonadCatch )
-import           Control.Monad.Except                                    ( MonadError )
-
 import           Data.Int                                                ( Int32 )
 import           Data.Maybe                                              ( listToMaybe )
 import qualified Data.Text                                               as T
 import           Data.Time
 import           Data.Time.Extras
+
+import           Effectful
+import           Effectful.Concurrent.Async                              ( Concurrent, concurrently )
+import           Effectful.Error.Static                                  ( Error, throwError )
+import           Effectful.Reader.Static                                 ( Reader, ask, asks )
 
 import           Haskbike.Database.EndpointQueried                       ( EndpointQueried )
 import           Haskbike.Database.Expressions
@@ -30,6 +30,8 @@ import           Haskbike.Database.StatusVariationQuery                  ( Statu
 import           Haskbike.Database.Tables.StationInformation
 import           Haskbike.Database.Tables.StationOccupancy
 import qualified Haskbike.Database.Tables.StationOccupancy               as DB
+import           Haskbike.Effects.Database                               ( Database )
+import           Haskbike.Effects.Log                                    ( Log, logDebug )
 import           Haskbike.Server.Cache.ChargingInfra                     ( lookupOrFillChargingInfra )
 import           Haskbike.Server.Components.ChargingHeader
 import           Haskbike.Server.Components.ChargingInfrastructureHeader
@@ -39,20 +41,18 @@ import           Haskbike.Server.Components.QueryHistory
 import           Haskbike.Server.LatestQueries
 import           Haskbike.Server.Routes.Components
 import           Haskbike.Server.StatusDataParams
-import           Haskbike.ServerEnv
+import           Haskbike.ServerConfig                                   ( ServerConfig (..) )
 
-import           Servant
+import           Servant                                                 hiding ( (:>), throwError )
 import           Servant.Server.Generic                                  ( AsServerT )
 
-import           UnliftIO
-
-componentsHandler :: (HasEnv env m, MonadIO m, MonadCatch m, MonadUnliftIO m, MonadError ServerError m, HasServerEnv env m)
-                  => ComponentsAPI (AsServerT m)
+componentsHandler :: (Database :> es, Log :> es, Reader ServerConfig :> es, Reader TimeZone :> es, Error ServerError :> es, Concurrent :> es, IOE :> es)
+                  => ComponentsAPI (AsServerT (Eff es))
 componentsHandler =
   ComponentsAPI { eventsComponents = eventsComponentHandler }
 
-eventsComponentHandler :: (HasEnv env m, MonadIO m, MonadCatch m, MonadUnliftIO m, MonadError ServerError m, HasServerEnv env m)
-                       => EventsComponentAPI (AsServerT m)
+eventsComponentHandler :: (Database :> es, Log :> es, Reader ServerConfig :> es, Reader TimeZone :> es, Error ServerError :> es, Concurrent :> es, IOE :> es)
+                       => EventsComponentAPI (AsServerT (Eff es))
 eventsComponentHandler = EventsComponentAPI
   { dockingEventsHeader          = dockingsHeader
   , chargingEventsHeader         = chargingsHeader
@@ -62,10 +62,10 @@ eventsComponentHandler = EventsComponentAPI
   , queryHistory                 = queryHistoryHandler
   }
 
-dockingsHeader :: (HasEnv env m, MonadIO m, MonadCatch m, MonadUnliftIO m)
-               => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> m DockingHeader
+dockingsHeader :: (Database :> es, Log :> es, Reader TimeZone :> es, IOE :> es)
+               => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> Eff es DockingHeader
 dockingsHeader stationId startTime endTime = do
-  tz <- getTz
+  tz <- ask @TimeZone
   currentUtc <- liftIO getCurrentTime
 
   -- TODO: awkward having to compute time bounds here and in 'StationStatusVisualization'
@@ -80,10 +80,10 @@ dockingsHeader stationId startTime endTime = do
   events <- queryDockingEventsCount variation
   pure $ DockingHeader events
 
-chargingsHeader :: (HasEnv env m, MonadIO m, MonadCatch m)
-                => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> m ChargingHeader
+chargingsHeader :: (Database :> es, Log :> es, Reader TimeZone :> es, IOE :> es)
+                => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> Eff es ChargingHeader
 chargingsHeader stationId startTime endTime = do
-  tz <- getTz
+  tz <- ask @TimeZone
   currentUtc <- liftIO getCurrentTime
 
   -- TODO: awkward having to compute time bounds here and in 'StationStatusVisualization'
@@ -99,17 +99,17 @@ chargingsHeader stationId startTime endTime = do
 
   pure $ ChargingHeader chargings
 
-chargingInfrastructureHeaderHandler :: (HasEnv env m, MonadIO m, MonadCatch m, MonadError ServerError m, HasServerEnv env m)
-                                    => Maybe LocalTime -> m ChargingInfrastructureHeader
+chargingInfrastructureHeaderHandler :: (Database :> es, Reader ServerConfig :> es, Reader TimeZone :> es, Error ServerError :> es, IOE :> es)
+                                    => Maybe LocalTime -> Eff es ChargingInfrastructureHeader
 chargingInfrastructureHeaderHandler t = do
-  tz <- getTz
+  tz <- ask @TimeZone
   currentUtc <- liftIO getCurrentTime
 
   -- Query charging infrastructure at given time, via the in-memory
   -- TTL cache. Concurrent users hitting "now" collide on the same
   -- 5-minute bucketed key, so the ~600 ms SQL runs once per bucket
   -- instead of once per request.
-  ref <- getServerChargingInfraCache
+  ref <- asks serverChargingInfraCache
   infra <- lookupOrFillChargingInfra ref (maybe currentUtc (localTimeToUTC tz) t)
 
   case infra of
@@ -119,11 +119,11 @@ chargingInfrastructureHeaderHandler t = do
                                            }
     _ ->  throwError err500 { errBody = "Unable to calculate charging infrastructure counts." }
 
-performanceHeaderHandler :: (HasEnv env m, MonadIO m, MonadCatch m, MonadError ServerError m, MonadUnliftIO m)
+performanceHeaderHandler :: (Database :> es, Log :> es, Reader TimeZone :> es, Error ServerError :> es, Concurrent :> es, IOE :> es)
                          => Int -> Maybe LocalTime -> Maybe LocalTime
-                         -> m PerformanceData
+                         -> Eff es PerformanceData
 performanceHeaderHandler stationId startTime endTime = do
-  tz <- getTz
+  tz <- ask @TimeZone
   currentUtc <- liftIO getCurrentTime
 
   let params = StatusDataParams tz currentUtc (TimePair startTime endTime tz currentUtc)
@@ -147,25 +147,25 @@ calcEmptyFull :: (StationInformation, StationOccupancy) -> EmptyFull
 calcEmptyFull (_, occ) = DB.emptyFullFromSecs (DB._stnOccEmptySec occ) (DB._stnOccFullSec occ)
 
 -- | Construct a 'PerformanceData' into a 'PerformanceData', throwing a 'ServerError' if either are 'Nothing'.
-mapPerformanceResult :: (MonadError ServerError m)
+mapPerformanceResult :: Error ServerError :> es
                      => Maybe StatusIntegral -> Maybe (StationInformation, StationOccupancy)
-                     -> m PerformanceData
+                     -> Eff es PerformanceData
 mapPerformanceResult (Just integrals) (Just emptyFullTups) = pure $ integralToPerformanceData (calcEmptyFull emptyFullTups) integrals
 mapPerformanceResult _                _                    = throwError err500 { errBody = "No occupancy data found." }
 
 
-latestQueriesHandler :: (HasEnv env m, MonadIO m, MonadCatch m, MonadError ServerError m, MonadUnliftIO m)
+latestQueriesHandler :: (Database :> es, Reader TimeZone :> es)
                      => Maybe LocalTime
-                     -> m LatestQueries
+                     -> Eff es LatestQueries
 latestQueriesHandler _t = do
-  tz <- getTz
+  tz <- ask @TimeZone
   latestQueryLogsToMap tz <$> queryLatestQueryLogs
 
-queryHistoryHandler :: (HasEnv env m, MonadIO m, MonadCatch m, MonadUnliftIO m, HasServerEnv env m)
+queryHistoryHandler :: Log :> es
                     => Maybe EndpointQueried
                     -> Maybe UTCTime
                     -> Maybe UTCTime
-                    -> m QueryHistoryComponent
+                    -> Eff es QueryHistoryComponent
 queryHistoryHandler ep startTime endTime = do
   logDebug "Rendering query log history component"
 

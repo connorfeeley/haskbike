@@ -41,7 +41,6 @@ module Haskbike.Database.Expressions
 
 import           Control.Arrow                               ( (&&&) )
 import           Control.Lens                                hiding ( reuse, (<.) )
-import           Control.Monad.Catch                         ( MonadCatch )
 
 import           Data.Containers.ListUtils
 import           Data.Int                                    ( Int32 )
@@ -53,7 +52,7 @@ import qualified Data.Text                                   as Text
 import           Data.Time
 import           Data.Time.Extras
 
-import           Database.Beam
+import           Database.Beam                               hiding ( Database )
 import           Database.Beam.Backend                       ( HasSqlValueSyntax, timestampType )
 import           Database.Beam.Backend.SQL                   ( BeamSqlBackend, HasSqlValueSyntax (..) )
 import           Database.Beam.Backend.SQL.BeamExtensions    ( BeamHasInsertOnConflict (anyConflict, onConflictDoNothing),
@@ -65,11 +64,12 @@ import           Database.Beam.Postgres.Syntax
 import qualified Database.Beam.Query.Adhoc                   as Adhoc
 import           Database.Beam.Query.CTE                     ( QAnyScope )
 
+import           Effectful
+
 import qualified Haskbike.API.ResponseWrapper                as AT
 import qualified Haskbike.API.StationInformation             as AT
 import qualified Haskbike.API.StationStatus                  as AT
 import qualified Haskbike.API.SystemInformation              as AT
-import           Haskbike.AppEnv
 import           Haskbike.Database.BikeShare
 import           Haskbike.Database.DaysAgo
 import           Haskbike.Database.EndpointQueried
@@ -79,6 +79,7 @@ import           Haskbike.Database.Tables.StationInformation
 import           Haskbike.Database.Tables.StationLookup
 import           Haskbike.Database.Tables.StationStatus
 import           Haskbike.Database.Tables.SystemInformation
+import           Haskbike.Effects.Database                   ( Database, withPostgres )
 import           Haskbike.TimeInterval
 
 import           Text.Pretty.Simple.Extras
@@ -101,7 +102,7 @@ systemStatusBetweenExpr start_time end_time =
            )
     pure status
 
-statusBetween :: (HasEnv env m, MonadIO m, MonadCatch m) => Int -> UTCTime -> UTCTime -> m [StationStatus]
+statusBetween :: Database :> es => Int -> UTCTime -> UTCTime -> Eff es [StationStatus]
 statusBetween stationId startTime endTime = do
   withPostgres .
     runSelectReturningList . select $ -- limit_ 10000 $
@@ -136,7 +137,7 @@ statusInfoBetweenExpr stationId startTime endTime = do
   pure (info, status)
 
 
-infoByIdQ :: (HasEnv env m, MonadIO m, MonadCatch m) => Int -> m [StationInformation]
+infoByIdQ :: Database :> es => Int -> Eff es [StationInformation]
 infoByIdQ stationId = withPostgres . runSelectReturningList . selectWith $ infoByIdE [fromIntegral stationId]
 
 -- | Expression to query information for stations by their IDs.
@@ -220,7 +221,7 @@ queryLatestStatusBetweenExpr earliestTime latestTime = do
     )
 
 
-queryStationBefore :: (HasEnv env m, MonadIO m, MonadCatch m) => UTCTime -> m [(StationInformation, StationStatus)]
+queryStationBefore :: Database :> es => UTCTime -> Eff es [(StationInformation, StationStatus)]
 queryStationBefore latestTime = withPostgres . runSelectReturningList . select $
   queryStationBeforeExpr latestTime
 
@@ -246,18 +247,22 @@ mkTime  = (`cast_` (DataType $ timestampType Nothing True)) . val_
 -- Returns one row per time interval. The trailing 8-tuple carries per-vehicle-type sums in the order
 -- (boost, iconic, efit, efit_g5, chloe, cosmo, astro, metro) — packaged as a tuple to stay within
 -- beam's 8-tuple Beamable limit.
-querySystemStatusAtRangeQ :: (HasEnv env m, MonadIO m, MonadCatch m)
+querySystemStatusAtRangeQ :: Database :> es
                           => UTCTime -> UTCTime -> Integer
-                          -> m [( UTCTime
-                                , Int32, Int32, Int32, Int32
-                                , (Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32)
-                                )]
-querySystemStatusAtRangeQ start end increment = withPostgres . runSelectReturningList . selectWith $
-    querySystemStatusAtRangeExpr start end increment
+                          -> Eff es [( UTCTime
+                                     , Int32, Int32, Int32, Int32
+                                     , VehicleTypeCounts
+                                     )]
+querySystemStatusAtRangeQ start end increment =
+  map unpackRow <$> (withPostgres . runSelectReturningList . selectWith $
+    querySystemStatusAtRangeExpr start end increment)
+  where
+    unpackRow (t, ba, bd, da, dd, ((b, i, e, eg), (ch, co, a, m), (mb, mc, tr))) =
+      (t, ba, bd, da, dd, VehicleTypeMixin b i e eg ch co a m mb mc tr)
 
 {- Expression to query aggregate information from the latest statuses not later than a given time for each station.
 
->>> (AppEnv.runWithAppMDebug "haskbike" . withPostgres . runSelectReturningList . selectWith) $
+>>> (runPgDebug "haskbike" . runSelectReturningList . selectWith) $
       querySystemStatusAtRangeExpr
       (UTCTime (fromGregorian 2023 10 27) (timeOfDayToTime (TimeOfDay 06 00 00)))
       (UTCTime (fromGregorian 2023 10 27) (timeOfDayToTime (TimeOfDay 06 45 00)))
@@ -276,14 +281,20 @@ querySystemStatusAtRangeExpr :: UTCTime -> UTCTime -> Integer -> With Postgres B
                      QGenExpr QValueContext Postgres s Int32,
                      QGenExpr QValueContext Postgres s Int32,
                      QGenExpr QValueContext Postgres s Int32,
-                     ( QGenExpr QValueContext Postgres s Int32
-                     , QGenExpr QValueContext Postgres s Int32
-                     , QGenExpr QValueContext Postgres s Int32
-                     , QGenExpr QValueContext Postgres s Int32
-                     , QGenExpr QValueContext Postgres s Int32
-                     , QGenExpr QValueContext Postgres s Int32
-                     , QGenExpr QValueContext Postgres s Int32
-                     , QGenExpr QValueContext Postgres s Int32
+                     ( ( QGenExpr QValueContext Postgres s Int32
+                       , QGenExpr QValueContext Postgres s Int32
+                       , QGenExpr QValueContext Postgres s Int32
+                       , QGenExpr QValueContext Postgres s Int32
+                       )
+                     , ( QGenExpr QValueContext Postgres s Int32
+                       , QGenExpr QValueContext Postgres s Int32
+                       , QGenExpr QValueContext Postgres s Int32
+                       , QGenExpr QValueContext Postgres s Int32
+                       )
+                     , ( QGenExpr QValueContext Postgres s Int32
+                       , QGenExpr QValueContext Postgres s Int32
+                       , QGenExpr QValueContext Postgres s Int32
+                       )
                      )))
 querySystemStatusAtRangeExpr earliestTime latestTime interval = do
   timeIntervals <- selecting $
@@ -295,14 +306,20 @@ querySystemStatusAtRangeExpr earliestTime latestTime interval = do
                                 , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. statusNumBikesDisabled )))
                                 , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. statusNumDocksAvailable)))
                                 , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. statusNumDocksDisabled )))
-                                , ( as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableBoost )))
-                                  , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableIconic)))
-                                  , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableEfit  )))
-                                  , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableEfitG5)))
-                                  , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableChloe )))
-                                  , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableCosmo )))
-                                  , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableAstro )))
-                                  , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableMetro )))
+                                , ( ( as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableBoost         )))
+                                    , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableIconic        )))
+                                    , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableEfit          )))
+                                    , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableEfitG5        )))
+                                    )
+                                  , ( as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableChloe         )))
+                                    , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableCosmo         )))
+                                    , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableAstro         )))
+                                    , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableMetro         )))
+                                    )
+                                  , ( as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableMetroBase     )))
+                                    , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableMetroConnected)))
+                                    , as_ @Int32 (fromMaybe_ 0 (sumOver_ allInGroup_ (s ^. vehicleTypesAvailableTrailer       )))
+                                    )
                                   )
                                 ) ) $ do
     intervals' <- reuse timeIntervals
@@ -348,14 +365,20 @@ integrateColumns :: be ~ Postgres
                           , QGenExpr QValueContext be s Int32 -- ^ Integral of number of docks available (sum of (time delta * docks available) over rows)
                           , QGenExpr QValueContext be s Int32 -- ^ Integral of number of docks disabled  (sum of (time delta * docks disabled)  over rows)
                         )
-                        , ( QGenExpr QValueContext be s Int32 -- ^ Integral of Boost  bikes available
-                          , QGenExpr QValueContext be s Int32 -- ^ Integral of Iconic bikes available
-                          , QGenExpr QValueContext be s Int32 -- ^ Integral of E-Fit  bikes available
-                          , QGenExpr QValueContext be s Int32 -- ^ Integral of E-Fit G5 bikes available
-                          , QGenExpr QValueContext be s Int32 -- ^ Integral of CHLOE bikes available
-                          , QGenExpr QValueContext be s Int32 -- ^ Integral of Cosmo bikes available
-                          , QGenExpr QValueContext be s Int32 -- ^ Integral of Astro bikes available
-                          , QGenExpr QValueContext be s Int32 -- ^ Integral of Metro bikes available
+                        , ( ( QGenExpr QValueContext be s Int32
+                            , QGenExpr QValueContext be s Int32
+                            , QGenExpr QValueContext be s Int32
+                            , QGenExpr QValueContext be s Int32
+                            )
+                          , ( QGenExpr QValueContext be s Int32
+                            , QGenExpr QValueContext be s Int32
+                            , QGenExpr QValueContext be s Int32
+                            , QGenExpr QValueContext be s Int32
+                            )
+                          , ( QGenExpr QValueContext be s Int32
+                            , QGenExpr QValueContext be s Int32
+                            , QGenExpr QValueContext be s Int32
+                            )
                           )
                         )
                       )
@@ -382,14 +405,20 @@ integrateColumns variation = do
              , row ^. statusNumDocksAvailable * timeDelta (row ^. statusLastReported) pLastReported
              , row ^. statusNumDocksDisabled  * timeDelta (row ^. statusLastReported) pLastReported
              )
-           , ( row ^. vehicleTypesAvailableBoost   * timeDelta (row ^. statusLastReported) pLastReported
-             , row ^. vehicleTypesAvailableIconic  * timeDelta (row ^. statusLastReported) pLastReported
-             , row ^. vehicleTypesAvailableEfit    * timeDelta (row ^. statusLastReported) pLastReported
-             , row ^. vehicleTypesAvailableEfitG5  * timeDelta (row ^. statusLastReported) pLastReported
-             , row ^. vehicleTypesAvailableChloe   * timeDelta (row ^. statusLastReported) pLastReported
-             , row ^. vehicleTypesAvailableCosmo   * timeDelta (row ^. statusLastReported) pLastReported
-             , row ^. vehicleTypesAvailableAstro   * timeDelta (row ^. statusLastReported) pLastReported
-             , row ^. vehicleTypesAvailableMetro   * timeDelta (row ^. statusLastReported) pLastReported
+           , ( ( row ^. vehicleTypesAvailableBoost          * timeDelta (row ^. statusLastReported) pLastReported
+               , row ^. vehicleTypesAvailableIconic         * timeDelta (row ^. statusLastReported) pLastReported
+               , row ^. vehicleTypesAvailableEfit           * timeDelta (row ^. statusLastReported) pLastReported
+               , row ^. vehicleTypesAvailableEfitG5         * timeDelta (row ^. statusLastReported) pLastReported
+               )
+             , ( row ^. vehicleTypesAvailableChloe          * timeDelta (row ^. statusLastReported) pLastReported
+               , row ^. vehicleTypesAvailableCosmo          * timeDelta (row ^. statusLastReported) pLastReported
+               , row ^. vehicleTypesAvailableAstro          * timeDelta (row ^. statusLastReported) pLastReported
+               , row ^. vehicleTypesAvailableMetro          * timeDelta (row ^. statusLastReported) pLastReported
+               )
+             , ( row ^. vehicleTypesAvailableMetroBase      * timeDelta (row ^. statusLastReported) pLastReported
+               , row ^. vehicleTypesAvailableMetroConnected * timeDelta (row ^. statusLastReported) pLastReported
+               , row ^. vehicleTypesAvailableTrailer        * timeDelta (row ^. statusLastReported) pLastReported
+               )
              )
            )
        ) (reuse lagged)
@@ -403,14 +432,20 @@ integrateColumns variation = do
                      , secondsBikesDisabled
                      , secondsDocksAvailable
                      , secondsDocksDisabled)
-                   , ( secondsBoostAvailable
-                     , secondsIconicAvailable
-                     , secondsEfitAvailable
-                     , secondsEfitG5Available
-                     , secondsChloeAvailable
-                     , secondsCosmoAvailable
-                     , secondsAstroAvailable
-                     , secondsMetroAvailable
+                   , ( ( secondsBoostAvailable
+                       , secondsIconicAvailable
+                       , secondsEfitAvailable
+                       , secondsEfitG5Available
+                       )
+                     , ( secondsChloeAvailable
+                       , secondsCosmoAvailable
+                       , secondsAstroAvailable
+                       , secondsMetroAvailable
+                       )
+                     , ( secondsMetroBaseAvailable
+                       , secondsMetroConnectedAvailable
+                       , secondsTrailerAvailable
+                       )
                      )
                    ) -> ( group_       ((_unInformationStationId . _statusInfoId . _statusCommon) status)
                         , fromMaybe_ 0 (sum_ dLastReported)
@@ -419,14 +454,20 @@ integrateColumns variation = do
                           , fromMaybe_ 0 (sum_ secondsDocksAvailable)
                           , fromMaybe_ 0 (sum_ secondsDocksDisabled)
                           )
-                        , ( fromMaybe_ 0 (sum_ secondsBoostAvailable)
-                          , fromMaybe_ 0 (sum_ secondsIconicAvailable)
-                          , fromMaybe_ 0 (sum_ secondsEfitAvailable)
-                          , fromMaybe_ 0 (sum_ secondsEfitG5Available)
-                          , fromMaybe_ 0 (sum_ secondsChloeAvailable)
-                          , fromMaybe_ 0 (sum_ secondsCosmoAvailable)
-                          , fromMaybe_ 0 (sum_ secondsAstroAvailable)
-                          , fromMaybe_ 0 (sum_ secondsMetroAvailable)
+                        , ( ( fromMaybe_ 0 (sum_ secondsBoostAvailable)
+                            , fromMaybe_ 0 (sum_ secondsIconicAvailable)
+                            , fromMaybe_ 0 (sum_ secondsEfitAvailable)
+                            , fromMaybe_ 0 (sum_ secondsEfitG5Available)
+                            )
+                          , ( fromMaybe_ 0 (sum_ secondsChloeAvailable)
+                            , fromMaybe_ 0 (sum_ secondsCosmoAvailable)
+                            , fromMaybe_ 0 (sum_ secondsAstroAvailable)
+                            , fromMaybe_ 0 (sum_ secondsMetroAvailable)
+                            )
+                          , ( fromMaybe_ 0 (sum_ secondsMetroBaseAvailable)
+                            , fromMaybe_ 0 (sum_ secondsMetroConnectedAvailable)
+                            , fromMaybe_ 0 (sum_ secondsTrailerAvailable)
+                            )
                           )
                         )
                  ) (reuse chargings)
@@ -490,7 +531,7 @@ queryLatestSystemInfoBetweenE startT endT = do
   pure $ reuse sysInfoCte
 
 -- | Get the latest query logs for each endpoint.
-queryLatestQueryLogs :: (MonadCatch m, HasEnv env m) => m [QueryLog]
+queryLatestQueryLogs :: Database :> es => Eff es [QueryLog]
 queryLatestQueryLogs = withPostgres . runSelectReturningList $ select $ queryLatestQueryLogsE
 
 
@@ -605,9 +646,9 @@ maybeFilterDaysAgo _ Nothing                 = id
 -- and is not chronological once rows are replayed (a replayed row can
 -- get a higher @id@ than a chronologically later one already in the
 -- table).
-queryChargingInfrastructure :: (MonadCatch m, HasEnv env m)
+queryChargingInfrastructure :: Database :> es
                             => UTCTime
-                            -> m (Maybe (Int32, Int32))
+                            -> Eff es (Maybe (Int32, Int32))
 queryChargingInfrastructure atTime = withPostgres . runSelectReturningOne . selectWith $
   queryChargingInfrastructureE atTime
 

@@ -19,10 +19,10 @@ module Haskbike.API.Client
      , versions
      ) where
 
-import           Control.Monad.Catch             ( MonadCatch, MonadThrow )
-
 import           Data.Aeson                      ( Object )
 import           Data.Proxy                      ( Proxy (..) )
+
+import           Effectful
 
 import           Haskbike.API.APIVersion
 import           Haskbike.API.BikeShare
@@ -34,12 +34,11 @@ import           Haskbike.API.SystemInformation
 import           Haskbike.API.SystemPricingPlan
 import           Haskbike.API.SystemRegion
 import           Haskbike.API.VehicleTypeFull
-import           Haskbike.AppEnv
+import           Haskbike.Effects.GbfsClient
 
 import           Network.HTTP.Client             ( Manager, newManager )
 import           Network.HTTP.Client.TLS         ( tlsManagerSettings )
 
-import           Servant.API
 import           Servant.Client
 import           Servant.Client.Generic
 
@@ -101,7 +100,5 @@ run = do
     runQuery clientManager systemPricingPlans >>= handleResponse "System Pricing Plans"
 
 -- | Run API query using client manager from environment monad.
-runQueryWithManager :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m) => ClientM a -> m (Either ClientError a)
-runQueryWithManager query = do
-  clientManager <- withManager
-  liftIO $ runQuery clientManager query
+runQueryWithManager :: GbfsClient :> es => ClientM a -> Eff es (Either ClientError a)
+runQueryWithManager = runGbfsQuery

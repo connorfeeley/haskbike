@@ -1,8 +1,8 @@
 -- | Database schema for BikeShare.
 
 module Haskbike.Database.BikeShare
-     ( module Haskbike.Database.Schema.V006.BikeShare
-     , module Haskbike.Database.Schema.V006.Migrations
+     ( module Haskbike.Database.Schema.V007.BikeShare
+     , module Haskbike.Database.Schema.V007.Migrations
      , evaluateBikeShareDatabase
      , printDatabaseMigration
      ) where
@@ -11,8 +11,8 @@ import           Database.Beam.Migrate                    ( CheckedDatabaseSetti
 import           Database.Beam.Postgres                   ( Postgres )
 import qualified Database.Beam.Postgres.Migrate           as Pg
 
-import           Haskbike.Database.Schema.V006.BikeShare
-import           Haskbike.Database.Schema.V006.Migrations
+import           Haskbike.Database.Schema.V007.BikeShare
+import           Haskbike.Database.Schema.V007.Migrations
 
 import           Text.Pretty.Simple.Extras                ( pPrintCompact )
 

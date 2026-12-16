@@ -10,21 +10,21 @@ module Haskbike.Server.LatestQueries
      ) where
 
 import           Control.Monad                              ( forM_ )
-import           Control.Monad.Catch                        ( MonadCatch )
 
 import qualified Data.Map                                   as Map
 import qualified Data.Text                                  as T
 import           Data.Time
 import           Data.Time.Extras
 
+import           Effectful
+import           Effectful.Reader.Static                    ( Reader, ask )
+
 import           Haskbike.Database.EndpointQueried
 import           Haskbike.Database.Operations.LatestQueries
 import           Haskbike.Database.Tables.QueryLogs
-import           Haskbike.ServerEnv
+import           Haskbike.Effects.Database                  ( Database )
 
 import           Lucid
-
-import           UnliftIO                                   ( MonadIO )
 
 
 data LatestQueries where
@@ -73,7 +73,7 @@ latestQueryLogsToMap tz = LatestQueries . queryMap
     queryMap = Map.fromList . map (\q -> (_queryLogEndpoint q, (utcToLocal . _queryLogTime) q))
     utcToLocal = utcToLocalTime tz
 
-getLatestQueries :: (HasEnv env m, MonadIO m, MonadCatch m) => m LatestQueries
+getLatestQueries :: (Database :> es, Reader TimeZone :> es) => Eff es LatestQueries
 getLatestQueries = do
-  tz <- getTz
+  tz <- ask @TimeZone
   latestQueryLogsToMap tz <$> queryLatestQueries

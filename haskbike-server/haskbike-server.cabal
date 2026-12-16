@@ -141,7 +141,7 @@ library
                     , Haskbike.Server.LatestQueriesComponent
                     , Haskbike.Server.ExternalAssets
                     , Haskbike.Server.Middleware.Timing
-                    , Haskbike.ServerEnv
+                    , Haskbike.ServerConfig
 
     -- Modules included in this library but not exported.
     -- other-modules:
@@ -158,9 +158,8 @@ library
 
                     , bytestring
                     , cassava
-                    , co-log
                     , containers
-                    , exceptions
+                    , effectful
                     , mtl
                     , text
                     , time
@@ -172,10 +171,8 @@ library
                     , resource-pool >= 0.4.0.0
 
                     , beam-postgres
-                    , postgresql-simple
 
                     , attoparsec
-                    , base-compat-batteries
                     , cond
                     , data-default-class
                     , hvega

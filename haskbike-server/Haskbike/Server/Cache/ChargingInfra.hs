@@ -23,17 +23,15 @@ module Haskbike.Server.Cache.ChargingInfra
      , newChargingInfraCache
      ) where
 
-import           Control.Monad.Catch           ( MonadCatch )
-
 import           Data.Int                      ( Int32 )
 import           Data.IORef                    ( IORef, newIORef, readIORef, writeIORef )
 import           Data.Time                     ( NominalDiffTime, UTCTime, diffUTCTime, getCurrentTime )
 import           Data.Time.Extras              ( floorUtcToBucket )
 
-import           Haskbike.AppEnv               ( HasEnv )
-import           Haskbike.Database.Expressions ( queryChargingInfrastructure )
+import           Effectful
 
-import           UnliftIO                      ( MonadIO (..) )
+import           Haskbike.Database.Expressions ( queryChargingInfrastructure )
+import           Haskbike.Effects.Database     ( Database )
 
 
 -- | A cached @queryChargingInfrastructure@ result keyed by the
@@ -84,8 +82,8 @@ newChargingInfraCache = liftIO (newIORef Nothing)
 -- and each query is bounded at ~600 ms, so worst-case duplicate work
 -- is small and the cache is still ~50x faster than uncached.
 lookupOrFillChargingInfra
-  :: (HasEnv env m, MonadCatch m, MonadIO m)
-  => ChargingInfraCache -> UTCTime -> m (Maybe (Int32, Int32))
+  :: (Database :> es, IOE :> es)
+  => ChargingInfraCache -> UTCTime -> Eff es (Maybe (Int32, Int32))
 lookupOrFillChargingInfra ref atTime = do
   let bucketed = floorUtcToBucket chargingInfraBucket atTime
   now    <- liftIO getCurrentTime

@@ -7,15 +7,15 @@ module Haskbike.Server.API.Data
      ( statusHandler
      ) where
 
-import           Colog
-
-import           Control.Monad.Catch                                 ( MonadCatch )
-
 import qualified Data.ByteString.Lazy                                as BL
 import           Data.Csv                                            ( encodeDefaultOrderedByName )
 import qualified Data.Text                                           as T
 import           Data.Time
 import           Data.Time.Extras
+
+import           Effectful
+import           Effectful.Concurrent.Async                          ( Concurrent, concurrently )
+import           Effectful.Reader.Static                             ( Reader, ask )
 
 import           Haskbike.API.VehicleType
 import           Haskbike.Database.EventCounts
@@ -25,6 +25,8 @@ import           Haskbike.Database.Operations.Factors
 import           Haskbike.Database.Operations.StationOccupancy
 import           Haskbike.Database.StatusVariationQuery
 import qualified Haskbike.Database.Tables.StationOccupancy           as DB
+import           Haskbike.Effects.Database                           ( Database )
+import           Haskbike.Effects.Log                                ( Log, logDebug, logInfo )
 import           Haskbike.Server.Components.PerformanceData
 import           Haskbike.Server.Data.EmptyFullData
 import           Haskbike.Server.Data.FactorsCSV
@@ -33,17 +35,15 @@ import           Haskbike.Server.Data.StationStatusVisualization
 import           Haskbike.Server.Data.SystemInformationVisualization
 import           Haskbike.Server.Routes.Data
 import           Haskbike.Server.StatusDataParams
-import           Haskbike.ServerEnv
+import           Haskbike.ServerConfig                               ( ServerConfig )
 
-import           Servant
+import           Servant                                             hiding ( (:>) )
 import           Servant.Server.Generic
-
-import           UnliftIO
 
 
 -- * Handlers.
 
-statusHandler :: (HasEnv env m, MonadIO m, MonadCatch m, MonadUnliftIO m, HasServerEnv env m) => DataAPI (AsServerT m)
+statusHandler :: (Database :> es, Log :> es, Reader ServerConfig :> es, Reader TimeZone :> es, Concurrent :> es, IOE :> es) => DataAPI (AsServerT (Eff es))
 statusHandler =  DataAPI { dataForStation       = stationStatusData
                          , integralsForStation  = stationIntegralData
                          , factorsForStation    = stationFactorData
@@ -56,7 +56,7 @@ statusHandler =  DataAPI { dataForStation       = stationStatusData
                          }
 
 
-stationStatusData :: (HasEnv env m, MonadIO m, MonadCatch m, MonadUnliftIO m, HasServerEnv env m) => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> m [StationStatusVisualization]
+stationStatusData :: (Database :> es, Log :> es, Reader ServerConfig :> es, Reader TimeZone :> es, IOE :> es) => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> Eff es [StationStatusVisualization]
 stationStatusData stationId startTime endTime = do
   logInfo $ "Creating JSON payload for {station ID: " <> (T.pack . show) stationId <> ", start time: " <> (T.pack . show) startTime <> ", end time: " <> (T.pack . show) endTime <> " "
   dataSource <- generateJsonDataSource stationId startTime endTime
@@ -64,7 +64,7 @@ stationStatusData stationId startTime endTime = do
   pure dataSource
 
 
-stationIntegralData :: (HasEnv env m, MonadIO m, MonadCatch m, MonadUnliftIO m) => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> m [StatusIntegral]
+stationIntegralData :: (Database :> es, Log :> es, Reader TimeZone :> es, IOE :> es) => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> Eff es [StatusIntegral]
 stationIntegralData stationId startTime endTime = do
   logInfo $ "Creating integral JSON payload for {station ID: " <> (T.pack . show) stationId <> ", start time: " <> (T.pack . show) startTime <> ", end time: " <> (T.pack . show) endTime <> " "
   dataSource <- generateJsonDataSourceIntegral  stationId startTime endTime
@@ -72,23 +72,23 @@ stationIntegralData stationId startTime endTime = do
   pure dataSource
 
 
-stationFactorData :: (HasEnv env m, MonadIO m, MonadCatch m, MonadUnliftIO m) => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> m [StatusFactor]
+stationFactorData :: (Database :> es, Log :> es, Reader TimeZone :> es, IOE :> es) => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> Eff es [StatusFactor]
 stationFactorData stationId startTime endTime = do
   logInfo $ "Creating factor JSON payload for {station ID: " <> (T.pack . show) stationId <> ", start time: " <> (T.pack . show) startTime <> ", end time: " <> (T.pack . show) endTime <> " "
   dataSource <- generateJsonDataSourceFactor  stationId startTime endTime
   logDebug "Created factor JSON payload"
   pure dataSource
 
-systemInfoDataHandler :: (HasEnv env m, MonadIO m, MonadCatch m, MonadUnliftIO m) => Maybe LocalTime -> Maybe LocalTime -> m [SystemInformationCountVisualization]
+systemInfoDataHandler :: (Database :> es, Log :> es, Reader TimeZone :> es) => Maybe LocalTime -> Maybe LocalTime -> Eff es [SystemInformationCountVisualization]
 systemInfoDataHandler startTime endTime = do
   logInfo $ "Creating system information JSON payload for {start time: " <> (T.pack . show) startTime <> ", end time: " <> (T.pack . show) endTime <> " "
   dataSource <- generateJsonDataSourceSysInfo startTime endTime
   logDebug "Created factor JSON payload"
   pure dataSource
 
-performanceCsvHandler :: (HasEnv env m, MonadIO m, MonadCatch m, MonadUnliftIO m) => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> m (Headers '[Header "Content-Disposition" T.Text] BL.ByteString)
+performanceCsvHandler :: (Database :> es, Log :> es, Reader TimeZone :> es, Concurrent :> es, IOE :> es) => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> Eff es (Headers '[Header "Content-Disposition" T.Text] BL.ByteString)
 performanceCsvHandler stationId startTime endTime = do
-  tz <- getTz
+  tz <- ask @TimeZone
   currentUtc <- liftIO getCurrentTime
 
   logInfo $ "Creating performance data CSV payload for {station ID: " <> (T.pack . show) stationId <> ", start time: " <> (T.pack . show) startTime <> ", end time: " <> (T.pack . show) endTime <> " "
@@ -124,9 +124,9 @@ replaceSpaces (x:xs)
     | x == ' ' = "-" ++ replaceSpaces xs
     | otherwise = x : replaceSpaces xs
 
-handleDockingEventsData :: (HasEnv env m, MonadIO m, MonadCatch m, MonadUnliftIO m) => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> m [DockingEventsCount]
+handleDockingEventsData :: (Database :> es, Log :> es, Reader TimeZone :> es, IOE :> es) => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> Eff es [DockingEventsCount]
 handleDockingEventsData stationId startTime endTime = do
-  tz <- getTz
+  tz <- ask @TimeZone
   currentUtc <- liftIO getCurrentTime
 
   -- TODO: awkward having to compute time bounds here and in 'StationStatusVisualization'
@@ -140,9 +140,9 @@ handleDockingEventsData stationId startTime endTime = do
                                                                     ]
   queryDockingEventsCount variation
 
-handleChargingEventsData :: (HasEnv env m, MonadIO m, MonadCatch m, MonadUnliftIO m) => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> m [ChargingEvent]
+handleChargingEventsData :: (Database :> es, Log :> es, Reader TimeZone :> es, IOE :> es) => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> Eff es [ChargingEvent]
 handleChargingEventsData stationId startTime endTime = do
-  tz <- getTz
+  tz <- ask @TimeZone
   currentUtc <- liftIO getCurrentTime
 
   -- TODO: awkward having to compute time bounds here and in 'StationStatusVisualization'
@@ -166,10 +166,10 @@ handleChargingEventsData stationId startTime endTime = do
   pure $ concat result
 
 
-handleStationListData :: (HasEnv env m, MonadIO m, MonadCatch m, MonadUnliftIO m)
-                      => Maybe LocalTime -> m [StationListRecord]
+handleStationListData :: (Database :> es, Log :> es, Reader TimeZone :> es, IOE :> es)
+                      => Maybe LocalTime -> Eff es [StationListRecord]
 handleStationListData latestTime = do
-  tz <- getTz
+  tz <- ask @TimeZone
   currentUtc <- liftIO getCurrentTime
 
   logInfo $ "Rendering station list data for time [" <> tshow latestTime <> "]"
@@ -181,10 +181,10 @@ handleStationListData latestTime = do
     tshow = T.pack . show
 
 
-handleEmptyFullData :: (HasEnv env m, MonadIO m, MonadCatch m, MonadUnliftIO m)
-                    => Maybe LocalTime -> Maybe LocalTime -> m [DB.EmptyFullRecord]
+handleEmptyFullData :: (Database :> es, Log :> es, Reader TimeZone :> es, Concurrent :> es, IOE :> es)
+                    => Maybe LocalTime -> Maybe LocalTime -> Eff es [DB.EmptyFullRecord]
 handleEmptyFullData start end = do
-  tz <- getTz
+  tz <- ask @TimeZone
   currentUtc <- liftIO getCurrentTime
 
   logInfo $ "Rendering station empty/full data for time [" <> tshow start <> " - " <> tshow end <> "]"

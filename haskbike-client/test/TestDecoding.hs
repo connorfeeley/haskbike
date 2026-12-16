@@ -17,7 +17,6 @@ import           Haskbike.API.StationStatus
 import           Haskbike.API.SystemInformation
 import           Haskbike.API.SystemPricingPlan
 import           Haskbike.API.SystemRegion
-import           Haskbike.API.VehicleType        ( TorontoVehicleType )
 import           Haskbike.API.VehicleTypeFull
 
 import           Test.Tasty
@@ -53,12 +52,13 @@ tests = testGroup "Decoding tests"
   , stationInformationMissingRentalMethods
   , stationInformationMissingPhysicalConfiguration
   , stationStatus
+  , stationStatusStringRoundtrip
   , systemInformation
   , systemRegions
   , systemPricingPlans
   ]
 
-versions, vehicleTypes, vehicleTypeRoundtrip, stationInformation, stationInformationMissingRentalMethods, stationInformationMissingPhysicalConfiguration, stationStatus, systemInformation, systemRegions, systemPricingPlans :: TestTree
+versions, vehicleTypes, vehicleTypeRoundtrip, stationInformation, stationInformationMissingRentalMethods, stationInformationMissingPhysicalConfiguration, stationStatus, stationStatusStringRoundtrip, systemInformation, systemRegions, systemPricingPlans :: TestTree
 
 versions                               = testCase "Decode versions"             (buildTestCase (undefined :: ResponseWrapper [APIVersion])         "gbfs_versions.json")
 vehicleTypes                           = testCase "Decode vehicle types"        (buildTestCase (undefined :: ResponseWrapper [VehicleTypeFull])    "vehicle_types.json")
@@ -76,7 +76,15 @@ systemPricingPlans                     = testCase "Decode system pricing plans" 
 -- Uses [minBound..maxBound] so adding a constructor without updating the JSON
 -- instances will surface here rather than as a live-API decode failure.
 vehicleTypeRoundtrip = testCase "TorontoVehicleType roundtrip (all constructors)" $
-  forM_ [minBound..maxBound :: TorontoVehicleType] $ \vt ->
+  forM_ [minBound..maxBound :: TorontoVehicleType] $ \vt -> do
     case eitherDecode (encode vt) of
       Left err      -> assertFailure $ "Failed to decode " ++ show vt ++ ": " ++ err
       Right decoded -> assertEqual ("Roundtrip for " ++ show vt) vt decoded
+    assertEqual ("Read/Show roundtrip for " ++ show vt) vt (read (show vt))
+
+stationStatusStringRoundtrip = testCase "StationStatusString JSON and Read/Show roundtrip (all constructors)" $
+  forM_ [minBound..maxBound :: StationStatusString] $ \st -> do
+    case eitherDecode (encode st) of
+      Left err      -> assertFailure $ "Failed to decode " ++ show st ++ ": " ++ err
+      Right decoded -> assertEqual ("JSON roundtrip for " ++ show st) st decoded
+    assertEqual ("Read/Show roundtrip for " ++ show st) st (read (show st))

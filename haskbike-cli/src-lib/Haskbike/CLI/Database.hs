@@ -7,45 +7,39 @@ module Haskbike.CLI.Database
      , handleStatus
      ) where
 
-import           Colog                           ( logDebug, logInfo, logWarning )
-
 import           Control.Lens
-import           Control.Monad                   ( unless, when )
-import           Control.Monad.Catch             ( MonadCatch, MonadThrow )
+import           Control.Monad                                 ( unless, when )
 
-import           Data.Foldable                   ( for_ )
-import qualified Data.Text                       as T
-import qualified Data.Text                       as Text
+import           Data.Foldable                                 ( for_ )
+import qualified Data.Text                                     as T
+import qualified Data.Text                                     as Text
+import           Data.Time                                     ( NominalDiffTime, UTCTime, getCurrentTime )
 
-import           Data.Time                                   ( NominalDiffTime, UTCTime, getCurrentTime )
+import           Effectful
 
 import           Haskbike.API.Client
-import           Haskbike.API.ClientLifted                   ( runQueryM )
+import           Haskbike.API.ClientLifted                     ( runQueryM )
 import           Haskbike.API.ResponseWrapper
-import           Haskbike.API.StationInformation
-import           Haskbike.API.StationStatus
-import           Haskbike.AppEnv
 import           Haskbike.CLI.Options
 import           Haskbike.Database.BikeShare
 import           Haskbike.Database.ImportExport
 import           Haskbike.Database.Operations
 import           Haskbike.Database.Operations.StationOccupancy ( warmStationOccupancyAllStations )
 import           Haskbike.Database.Utils
+import           Haskbike.Effects.Database                     ( Database )
+import           Haskbike.Effects.GbfsClient                   ( GbfsClient )
+import           Haskbike.Effects.Log                          ( Log, logDebug, logInfo, logWarning )
 
-import           Servant.Client                  ( ClientError )
-
-import           System.Exit                     ( exitSuccess )
+import           System.Exit                                   ( exitSuccess )
 
 import           Text.Pretty.Simple.Extras
-
-import           UnliftIO                        ( MonadIO, MonadUnliftIO, liftIO )
 
 
 -- | Helper functions.
 
 -- | Dispatch CLI arguments to the database interface.
-dispatchDatabase :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m)
-                 => Options -> m ()
+dispatchDatabase :: (Database :> es, GbfsClient :> es, Log :> es, IOE :> es)
+                 => Options -> Eff es ()
 dispatchDatabase options = do
   when (optEnableMigration options) $ do
     logInfo "Migrating database."
@@ -53,8 +47,8 @@ dispatchDatabase options = do
     logInfo "Migrated database."
   dispatchDatabaseCmd options (optCommand options)
 
-dispatchDatabaseCmd :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m)
-                    => Options -> Command -> m ()
+dispatchDatabaseCmd :: (Database :> es, GbfsClient :> es, Log :> es, IOE :> es)
+                    => Options -> Command -> Eff es ()
 dispatchDatabaseCmd options (Database Migrate)                       = handleMigrate options
 dispatchDatabaseCmd options (Database (Export        exportOptions)) = handleExport  options exportOptions
 dispatchDatabaseCmd options (Database (Reset         resetOptions))  = handleReset   options resetOptions
@@ -63,15 +57,15 @@ dispatchDatabaseCmd _ _                                              = pure ()
 
 
 -- | Handle 'Migrate' command.
-handleMigrate :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m)
-              => Options -> m ()
+handleMigrate :: (Database :> es, Log :> es)
+              => Options -> Eff es ()
 handleMigrate _options = do
   logWarning "Migrating database."
   migrateDB
   logWarning "Migrated database."
 
 -- | Handle 'Export' command.
-handleExport :: (HasEnv env m, MonadCatch m) => Options -> ExportOptions -> m ()
+handleExport :: (Database :> es, Log :> es, IOE :> es) => Options -> ExportOptions -> Eff es ()
 handleExport options exportOptions = do
   logWarning . T.pack $ "Exporting system_information and system_status from database "
     <> wrapBrackets database <> " to " <> wrapBrackets exportDir <> " between "
@@ -89,8 +83,8 @@ handleExport options exportOptions = do
 
 
 -- | Handle the 'Reset' command.
-handleReset :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m)
-            => Options -> ResetOptions -> m ()
+handleReset :: (Database :> es, GbfsClient :> es, Log :> es, IOE :> es)
+            => Options -> ResetOptions -> Eff es ()
 handleReset options resetOptions = do
   pPrintCompact options
   pPrintCompact resetOptions
@@ -105,8 +99,8 @@ handleReset options resetOptions = do
 -- Iterates the requested span list and pre-fills the @station_occupancy@
 -- cache for each window ending at the anchor time. Logs a brief progress
 -- line per span.
-handleWarmOccupancy :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m)
-                    => WarmOccupancyOptions -> m ()
+handleWarmOccupancy :: (Database :> es, Log :> es, IOE :> es)
+                    => WarmOccupancyOptions -> Eff es ()
 handleWarmOccupancy opts = do
   anchor <- maybe (liftIO getCurrentTime) pure (optWarmAnchorEnd opts)
   let emptyT = fromIntegral (optWarmEmptyThresh opts)
@@ -123,7 +117,7 @@ handleWarmOccupancy opts = do
   logInfo "station_occupancy warming complete."
 
 -- | Helper for station information request.
-handleInformation :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m) => m ()
+handleInformation :: (Database :> es, GbfsClient :> es, Log :> es) => Eff es ()
 handleInformation = do
   logDebug "Querying station information from database."
   numInfoRows <- queryRowCount bikeshareStationInformation
@@ -131,10 +125,10 @@ handleInformation = do
   unless (0 == numInfoRows) handleStationInformation
 
 -- | Handle station information request.
-handleStationInformation :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m) => m ()
+handleStationInformation :: (Database :> es, GbfsClient :> es, Log :> es) => Eff es ()
 handleStationInformation = do
   logDebug "Requesting station information from API."
-  stationInfo <- runQueryM stationInformation :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m) => m (Either ClientError (ResponseWrapper [StationInformation]))
+  stationInfo <- runQueryM stationInformation
   logDebug "Requested station information from API."
 
   for_ (rightToMaybe stationInfo) $ \response -> do
@@ -148,7 +142,7 @@ handleStationInformation = do
     rightToMaybe = either (const Nothing) Just
 
 -- | Helper for station status request.
-handleStatus :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m) => m ()
+handleStatus :: (Database :> es, GbfsClient :> es, Log :> es) => Eff es ()
 handleStatus = do
   logDebug "Querying station status from database."
   numStatusRows <- queryRowCount bikeshareStationStatus
@@ -156,10 +150,10 @@ handleStatus = do
   unless (0 == numStatusRows) handleStationStatus
 
 -- | Handle station status request.
-handleStationStatus :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m) => m ()
+handleStationStatus :: (Database :> es, GbfsClient :> es, Log :> es) => Eff es ()
 handleStationStatus = do
   logDebug "Requesting station status from API."
-  stationStatus' <- runQueryM stationStatus :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m) => m (Either ClientError (ResponseWrapper [StationStatus]))
+  stationStatus' <- runQueryM stationStatus
   logDebug "Requested station status from API."
 
   for_ (rightToMaybe stationStatus') $ \response -> do

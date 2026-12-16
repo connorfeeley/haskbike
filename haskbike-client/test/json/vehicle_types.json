@@ -74,6 +74,30 @@
         "max_range_meters": 0.0,
         "name": "METRO",
         "default_pricing_plan_id": "186-2"
+      },
+      {
+        "vehicle_type_id": "METRO_BASE",
+        "form_factor": "bicycle",
+        "propulsion_type": "human",
+        "max_range_meters": 0.0,
+        "name": "METRO_BASE",
+        "default_pricing_plan_id": "186-120"
+      },
+      {
+        "vehicle_type_id": "METRO_CONNECTED",
+        "form_factor": "bicycle",
+        "propulsion_type": "human",
+        "max_range_meters": 0.0,
+        "name": "METRO_CONNECTED",
+        "default_pricing_plan_id": "186-120"
+      },
+      {
+        "vehicle_type_id": "TRAILER",
+        "form_factor": "other",
+        "propulsion_type": "human",
+        "max_range_meters": 0.0,
+        "name": "TRAILER",
+        "default_pricing_plan_id": ""
       }
     ]
   },

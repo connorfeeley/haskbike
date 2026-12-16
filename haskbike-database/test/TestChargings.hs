@@ -23,6 +23,7 @@ import           Data.Time
 import           Haskbike.Database.EventCounts
 import           Haskbike.Database.Operations
 import           Haskbike.Database.StatusVariationQuery
+import           Haskbike.Database.Tables.StationStatus ( VehicleTypeMixin (..) )
 import           Haskbike.Database.Test.Utils
 
 import           Test.Tasty.HUnit
@@ -166,18 +167,17 @@ unit_querySystemStatus = withTempDbM Silent (setupTestDatabase >> initDBWithExpo
     ctz :: TimeZone = read "EDT"
     earliest tz = localTimeToUTC tz (LocalTime (fromGregorian 2023 10 30) (TimeOfDay 07 00 00))
     latest   tz = localTimeToUTC tz (LocalTime (fromGregorian 2023 10 30) (TimeOfDay 08 00 00))
-    -- Per-bike-type 8-tuple order: (Boost, Iconic, EFit, EFitG5, CHLOE, Cosmo, Astro, Metro).
     expected tz = [ ( earliest tz -- Latest time
                      , 6099 -- Total available bikes
                      , 192  -- Total disabled  bikes
                      , 7284 -- Total available docks
                      , 64   -- Total disabled  docks
-                     , (0, 5714, 106, 279, 0, 0, 0, 0)
+                     , VehicleTypeMixin 0 5714 106 279 0 0 0 0 0 0 0
                      )
                    , ( latest tz -- Latest time
                      , 6038 -- Total available bikes
                      , 200  -- Total disabled  bikes
                      , 7336 -- Total available docks
                      , 62   -- Total disabled  docks
-                     , (0, 5663, 102, 273, 0, 0, 0, 0)
+                     , VehicleTypeMixin 0 5663 102 273 0 0 0 0 0 0 0
                      ) ]

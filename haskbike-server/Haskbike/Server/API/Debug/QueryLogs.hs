@@ -7,35 +7,33 @@ module Haskbike.Server.API.Debug.QueryLogs
      ( queryApiHandler
      ) where
 
-import           Colog
-
-import           Control.Monad.Catch                       ( MonadCatch )
-
 import           Data.Aeson                                ( ToJSON (..), Value )
 import qualified Data.Text                                 as T
-import           Data.Time                                 ( LocalTime, UTCTime )
+import           Data.Time                                 ( LocalTime, TimeZone, UTCTime )
+
+import           Effectful
+import           Effectful.Reader.Static                   ( Reader, ask )
 
 import           Haskbike.Database.EndpointQueried         ( EndpointQueried )
 import           Haskbike.Database.Operations.QueryHistory
+import           Haskbike.Effects.Database                 ( Database )
+import           Haskbike.Effects.Log                      ( Log, logInfo )
 import           Haskbike.Server.Data.QueryHistory
 import           Haskbike.Server.Routes.Debug.QueryLogs
-import           Haskbike.ServerEnv
 
 import           Servant.Server.Generic                    ( AsServerT )
-
-import           UnliftIO
 
 
 -- * QueryLogsAPI handlers
 
-queryApiHandler :: (HasEnv env m, MonadIO m, MonadCatch m, MonadUnliftIO m) => QueryLogsAPI (AsServerT m)
+queryApiHandler :: (Database :> es, Log :> es, Reader TimeZone :> es) => QueryLogsAPI (AsServerT (Eff es))
 queryApiHandler = QueryLogsAPI
   { history = queryLogsHistoryApiHandler }
 
 
 -- * QueryLogsHistoryAPI handlers
 
-queryLogsHistoryApiHandler :: (HasEnv env m, MonadIO m, MonadCatch m, MonadUnliftIO m) => QueryLogsHistoryAPI (AsServerT m)
+queryLogsHistoryApiHandler :: (Database :> es, Log :> es, Reader TimeZone :> es) => QueryLogsHistoryAPI (AsServerT (Eff es))
 queryLogsHistoryApiHandler = QueryLogsHistoryAPI
   { allHistory         = queryAllHistoryHandler
   , historyForEndpoint = queryEndpointHistoryHandler
@@ -43,11 +41,11 @@ queryLogsHistoryApiHandler = QueryLogsHistoryAPI
 
 
 -- Generic handler for querying query history.
-queryHistoryHandler :: (HasEnv env m, MonadIO m, MonadCatch m, MonadUnliftIO m)
+queryHistoryHandler :: (Database :> es, Log :> es, Reader TimeZone :> es)
                     => Maybe EndpointQueried -> Maybe LocalTime -> Maybe LocalTime
-                    -> m Value
+                    -> Eff es Value
 queryHistoryHandler ep _startTime _endTime = do
-  tz <- getTz  -- Fetch the TimeZone from the environment
+  tz <- ask @TimeZone  -- Fetch the TimeZone from the environment
   logInfo $
     case ep of
       Nothing  -> "Querying all endpoint query history"
@@ -59,16 +57,16 @@ queryHistoryHandler ep _startTime _endTime = do
 
 
 -- | Handler for querying all query history.
-queryAllHistoryHandler :: (HasEnv env m, MonadIO m, MonadCatch m, MonadUnliftIO m)
+queryAllHistoryHandler :: (Database :> es, Log :> es, Reader TimeZone :> es)
                        => Maybe LocalTime -> Maybe LocalTime
-                       -> m Value
+                       -> Eff es Value
 queryAllHistoryHandler _startTime _endTime = do
   queryHistoryHandler Nothing _startTime _endTime
 
 
 -- | Handler for querying query history for a specific endpoint.
-queryEndpointHistoryHandler :: (HasEnv env m, MonadIO m, MonadCatch m, MonadUnliftIO m)
+queryEndpointHistoryHandler :: (Database :> es, Log :> es, Reader TimeZone :> es)
                             => EndpointQueried -> Maybe LocalTime -> Maybe LocalTime
-                            -> m Value
+                            -> Eff es Value
 queryEndpointHistoryHandler ep _startTime _endTime = do
   queryHistoryHandler (Just ep) _startTime _endTime

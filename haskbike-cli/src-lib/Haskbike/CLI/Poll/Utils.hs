@@ -10,10 +10,7 @@ module Haskbike.CLI.Poll.Utils
      , processWrapper
      ) where
 
-import           Colog
-
 import           Control.Exception                      ( throw )
-import           Control.Monad.Catch                    ( MonadCatch, MonadThrow )
 
 import           Data.Aeson
 import           Data.Maybe                             ( fromMaybe )
@@ -22,15 +19,16 @@ import qualified Data.Text                              as T
 import           Data.Time
 import           Data.Time.Extras
 
+import           Effectful
+
 import           Haskbike.API.ResponseWrapper
-import           Haskbike.AppEnv
 import           Haskbike.Database.EndpointQueried
 import           Haskbike.Database.Operations.QueryLogs ( insertQueryLog )
 import           Haskbike.Database.Tables.QueryLogs
+import           Haskbike.Effects.Database              ( Database )
+import           Haskbike.Effects.Log                   ( Log, logDebug, logException )
 
 import           Servant.Client
-
-import           UnliftIO
 
 
 -- * Helper functions.
@@ -41,8 +39,8 @@ data ResponseValid a where
 
 
 -- | Determines if the response is stale.
-processWrapper :: (HasEnv env m, MonadIO m)
-               => EndpointQueried -> ResponseWrapper a -> Int -> m (ResponseValid (ResponseWrapper a))
+processWrapper :: Log :> es
+               => EndpointQueried -> ResponseWrapper a -> Int -> Eff es (ResponseValid (ResponseWrapper a))
 processWrapper ep resp pLastUpdated = do
   logDebug (lastUpdatedLog ep pLastUpdated lastUpdated timeElapsed)
   if timeElapsed < 0
@@ -74,8 +72,8 @@ logBraces txt = "[" <> txt <> "]"
 -- * Functions for handling and inserting the appropriate query log records.
 
 -- | Handle the response from the API and insert the appropriate query log record.
-persistQueryLog :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m)
-               => EndpointQueried -> Either ClientError (ResponseWrapper apiType) -> m [QueryLog]
+persistQueryLog :: (Database :> es, Log :> es, IOE :> es)
+                => EndpointQueried -> Either ClientError (ResponseWrapper apiType) -> Eff es [QueryLog]
 persistQueryLog ep (Right resp) = insertQueryLog (QuerySuccess (_respLastUpdated resp) ep)
 persistQueryLog ep (Left err) = do
   curTime <- liftIO getCurrentTime

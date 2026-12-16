@@ -22,7 +22,7 @@ import           Database.Beam.Backend                       ( SqlSerial (..) )
 import qualified Haskbike.API.StationInformation             as AT
 import           Haskbike.API.Utils                          ( StationStatusSimple (..), baseStatus,
                                                                stationStatusFromSimple )
-import           Haskbike.AppEnv                             ( withPostgres )
+import           Haskbike.Effects.Database                   ( withPostgres )
 import           Haskbike.Database.EndpointQueried
 import           Haskbike.Database.Expressions               ( queryLatestInfo, queryLatestStatusLookup )
 import           Haskbike.Database.Operations

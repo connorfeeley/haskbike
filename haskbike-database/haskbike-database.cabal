@@ -93,9 +93,7 @@ library
                     , Haskbike.Database.EndpointQueried
                     , Haskbike.Database.EventCounts
                     , Haskbike.Database.Expressions
-                    , Haskbike.Database.Oddities
                     , Haskbike.Database.ImportExport
-                    , Haskbike.Database.Maintenance
 
                     , Haskbike.Database.Operations
                     , Haskbike.Database.Operations.Utils
@@ -119,9 +117,11 @@ library
                     , Haskbike.Database.Tables.StationLookup
                     , Haskbike.Database.Tables.StationStatus
                     , Haskbike.Database.Tables.SystemInformation
+                    , Haskbike.Database.Schema.V006.Migrations
                     , Haskbike.Database.Tables.StationOccupancy
 
                     , Haskbike.Database.Test.Utils
+                    , Haskbike.Effects.Database
                     , Paths_haskbike_database
 
     -- Modules included in this library but not exported.
@@ -145,8 +145,12 @@ library
                     , Haskbike.Database.Schema.V004.StationOccupancy
                     , Haskbike.Database.Schema.V005.Migrations
                     , Haskbike.Database.Schema.V006.BikeShare
-                    , Haskbike.Database.Schema.V006.Migrations
                     , Haskbike.Database.Schema.V006.QueryLogs
+                    , Haskbike.Database.Schema.V007.BikeShare
+                    , Haskbike.Database.Schema.V007.Migrations
+                    , Haskbike.Database.Schema.V007.StationLookup
+                    , Haskbike.Database.Schema.V007.StationStatus
+                    , Haskbike.Database.Schema.V007.VehicleTypeMixin
 
 
     -- LANGUAGE extensions used by modules in this package.
@@ -159,9 +163,8 @@ library
                     , haskbike-client
 
                     , bytestring
-                    , co-log
                     , containers
-                    , exceptions
+                    , effectful
                     , attoparsec
                     , resource-pool >= 0.4.0.0
                     , text
@@ -182,7 +185,6 @@ library
 
                     , tasty-hunit
 
-                    , http-client
                     , resource-pool >= 0.4.0.0
                     , either
 
@@ -238,10 +240,11 @@ test-suite haskbike-database-test
                     , beam-core
                     , beam-postgres
                     , containers
+                    , effectful
                     , lens
+                    , postgresql-simple
                     , time
                     , unliftio
-                    , exceptions
 
     build-tool-depends: tasty-discover:tasty-discover
 
@@ -266,8 +269,8 @@ benchmark haskbike-database-bench
                     , haskbike-database
                     , beam-core
                     , beam-postgres
+                    , effectful
                     , time
-                    , exceptions
                     , aeson
                     , bytestring
                     , zstd

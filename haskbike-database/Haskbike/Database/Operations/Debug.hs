@@ -5,25 +5,25 @@ module Haskbike.Database.Operations.Debug
      , queryErrors
      ) where
 
-import           Control.Monad.Catch                    ( MonadCatch )
+import           Database.Beam                          hiding ( Database )
 
-import           Database.Beam
+import           Effectful
 
-import           Haskbike.AppEnv
 import           Haskbike.Database.DaysAgo
 import           Haskbike.Database.Operations.QueryLogs
 import           Haskbike.Database.Tables.QueryLogs
+import           Haskbike.Effects.Database              ( Database, withPostgres )
 
 
-latestQueryErrors :: (MonadCatch m, HasEnv env m)
+latestQueryErrors :: Database :> es
                   => DaysAgo
-                  -> m [QueryLogT Identity]
+                  -> Eff es [QueryLogT Identity]
 latestQueryErrors days = do
   withPostgres . runSelectReturningList . select . limit_ 100 $ latestQueryErrorsE (val_ days)
 
 
-queryErrors :: (MonadCatch m, HasEnv env m)
+queryErrors :: Database :> es
             => Integer
-            -> m [QueryLogT Identity]
+            -> Eff es [QueryLogT Identity]
 queryErrors limit = do
   withPostgres . runSelectReturningList . select . limit_ limit $ queryErrorsE

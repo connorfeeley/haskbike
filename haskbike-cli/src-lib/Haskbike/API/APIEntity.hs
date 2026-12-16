@@ -10,28 +10,25 @@ module Haskbike.API.APIEntity
      , PollResult (..)
      ) where
 
-import           Colog
-
 import           Control.Exception                           ( throw )
 import           Control.Lens
 import           Control.Monad
-import           Control.Monad.Catch                         ( MonadCatch, MonadThrow )
-import           Control.Monad.Reader                        ( MonadReader )
 
 import           Data.Maybe                                  ( mapMaybe )
 import qualified Data.Text                                   as T
 import           Data.Time.Extras
 
-import           Database.Beam
+import           Database.Beam                               hiding ( Database )
 import           Database.Beam.Backend.SQL.BeamExtensions    ( MonadBeamInsertReturning (runInsertReturningList) )
 import           Database.Beam.Postgres
+
+import           Effectful
 
 import           Haskbike.API.ClientLifted
 import           Haskbike.API.ResponseWrapper
 import qualified Haskbike.API.StationInformation             as AT
 import qualified Haskbike.API.StationStatus                  as AT
 import qualified Haskbike.API.SystemInformation              as AT
-import           Haskbike.AppEnv
 import           Haskbike.CLI.Poll.Utils
 import qualified Haskbike.Database.BikeShare                 as DB
 import           Haskbike.Database.EndpointQueried
@@ -39,12 +36,17 @@ import           Haskbike.Database.Operations                ( insertStationInfo
 import qualified Haskbike.Database.Tables.StationInformation as DB
 import qualified Haskbike.Database.Tables.StationStatus      as DB
 import qualified Haskbike.Database.Tables.SystemInformation  as DB
+import           Haskbike.Effects.Database                   ( Database, withPostgres )
+import           Haskbike.Effects.GbfsClient                 ( GbfsClient )
+import           Haskbike.Effects.Log                        ( Log, logDebug, logError, logInfo, logWarning )
 
 import           Servant.Client                              ( ClientError, ClientM )
 
 import           System.Directory.Internal.Prelude           ( exitFailure )
 
-import           UnliftIO
+import           UnliftIO                                    ( Exception, TBQueue, TVar, atomically, isFullTBQueue,
+                                                              lengthTBQueue, readTBQueue, readTVarIO, writeTBQueue,
+                                                              writeTVar )
 import           UnliftIO.Concurrent
 
 
@@ -74,13 +76,13 @@ class APIPersistable apiType dbType | apiType -> dbType where
   fromAPI :: ResponseWrapper apiType -> [dbType (QExpr Postgres s)]
   fromAPI _   = []
 
-  insertAPI :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m)
-            => ResponseWrapper apiType -> m [dbType Identity]
+  insertAPI :: Database :> es
+            => ResponseWrapper apiType -> Eff es [dbType Identity]
   insertAPI _ = pure []
 
-  pollThread :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m)
+  pollThread :: (Database :> es, GbfsClient :> es, Log :> es, IOE :> es)
              => EndpointQueried -> ClientM (ResponseWrapper apiType) -> TVar Int -> TBQueue (ResponseWrapper apiType)
-             -> m (PollResult (ResponseWrapper apiType))
+             -> Eff es (PollResult (ResponseWrapper apiType))
   pollThread ep apiFetch lastUpdatedVar respQueue = do
     lastUpdated <- liftIO $ readTVarIO lastUpdatedVar
     resp <- runQueryM apiFetch
@@ -96,8 +98,8 @@ class APIPersistable apiType dbType | apiType -> dbType where
           QueueNotEmpty _ -> pure pollResult
           QueueNominal    -> pure pollResult
 
-  insertThread :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m)
-               => EndpointQueried -> TBQueue (ResponseWrapper apiType) -> m [dbType Identity]
+  insertThread :: (Database :> es, Log :> es, IOE :> es)
+               => EndpointQueried -> TBQueue (ResponseWrapper apiType) -> Eff es [dbType Identity]
   insertThread ep respQueue = do
     -- Read the response queue.
     resp <- (atomically . readTBQueue) respQueue
@@ -121,9 +123,9 @@ delaySecs secs = threadDelay (secs * msPerS)
 
 
 -- | Process a (undecoded) response from the API.
-attemptDecoding :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m)
+attemptDecoding :: (Database :> es, Log :> es, IOE :> es)
                 => EndpointQueried -> Int -> Either ClientError (ResponseWrapper apiType)
-                -> m (PollResult (ResponseWrapper apiType))
+                -> Eff es (PollResult (ResponseWrapper apiType))
 attemptDecoding ep lastUpdated resp = do
   void $ persistQueryLog ep resp
 
@@ -137,9 +139,9 @@ attemptDecoding ep lastUpdated resp = do
 
 
 -- | Handle the result of fetching, decoding, and processing the API response.
-processResponse :: (MonadReader env m, HasLog env Message m, MonadIO m, HasEnv env m, MonadCatch m)
+processResponse :: (Log :> es, IOE :> es)
                 => ResponseWrapper apiType -> EndpointQueried -> TVar Int -> TBQueue (ResponseWrapper apiType)
-                -> m EnqueueResult
+                -> Eff es EnqueueResult
 processResponse resp ep lstUpdV  respQueue = do
   queueResult <- enqueueResponse respQueue resp
   logQueueResult ep queueResult
@@ -156,7 +158,7 @@ processResponse resp ep lstUpdV  respQueue = do
 
 
 -- | Log the result of enqueing a response.
-logQueueResult :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m) => EndpointQueried -> EnqueueResult -> m EnqueueResult
+logQueueResult :: Log :> es => EndpointQueried -> EnqueueResult -> Eff es EnqueueResult
 logQueueResult ep result = do
   case result of
     QueueFull        -> logError "Tried enqueueing response but queue was full!" >> throw (FullQueue ep)
@@ -165,9 +167,9 @@ logQueueResult ep result = do
   pure result
 
 
-enqueueResponse :: (HasEnv env m, MonadIO m)
+enqueueResponse :: IOE :> es
                 => TBQueue (ResponseWrapper apiType) -> ResponseWrapper apiType
-                -> m EnqueueResult
+                -> Eff es EnqueueResult
 enqueueResponse respQueue resp = do
   (isFull, queueLen) <- atomically $ do
     queueLen <- lengthTBQueue respQueue

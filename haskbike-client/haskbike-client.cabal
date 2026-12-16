@@ -76,9 +76,7 @@ library
                     , Haskbike.API.Client
                     , Haskbike.API.BikeShareAPI
                     , Haskbike.API.ClientLifted
-                    , Haskbike.API.ClientUtils
                     , Haskbike.API.MockServer
-                    -- , API.Pollable
                     , Haskbike.API.ResponseWrapper
                     , Haskbike.API.APIVersion
                     , Haskbike.API.StationInformation
@@ -89,6 +87,7 @@ library
                     , Haskbike.API.Utils
                     , Haskbike.API.VehicleType
                     , Haskbike.API.VehicleTypeFull
+                    , Haskbike.Effects.GbfsClient
 
     -- LANGUAGE extensions used by modules in this package.
     -- other-extensions:
@@ -98,15 +97,14 @@ library
                     , haskbike-core
 
                     , attoparsec
-                    , co-log
                     , containers
+                    , effectful
                     , exceptions
                     , lens
                     , pretty-simple
                     , text
                     , time
                     , unliftio
-                    , mtl
 
                     , aeson
                     , http-client

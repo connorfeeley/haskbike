@@ -8,10 +8,7 @@ module Haskbike.CLI.Events
      ) where
 
 
-import           Colog
-
 import           Control.Lens                                hiding ( para )
-import           Control.Monad.Catch                         ( MonadCatch, MonadThrow )
 
 import qualified Data.Char                                   as Char
 import           Data.Int                                    ( Int32 )
@@ -24,9 +21,11 @@ import qualified Data.Text.Lazy                              as TL
 import           Data.Time
 import           Data.Time.Extras
 
-import           Database.Beam
+import           Database.Beam                               hiding ( Database )
 
-import           Haskbike.AppEnv
+import           Effectful
+import           Effectful.Concurrent.Async                  ( Concurrent, pooledMapConcurrently )
+
 import           Haskbike.CLI.Options
 import           Haskbike.CLI.QueryFormat
 import           Haskbike.Database.EventCounts
@@ -35,6 +34,8 @@ import           Haskbike.Database.Operations
 import           Haskbike.Database.StatusVariationQuery
 import           Haskbike.Database.Tables.StationInformation
 import           Haskbike.Database.Tables.StationStatus
+import           Haskbike.Effects.Database                   ( Database, withPostgres )
+import           Haskbike.Effects.Log                        ( Log, logDebug, logInfo )
 
 import           Prelude                                     hiding ( log )
 
@@ -45,11 +46,9 @@ import qualified Text.PrettyPrint.Boxes                      as Box
 
 import           TextShow                                    ( showt )
 
-import           UnliftIO
-
 -- | Dispatch CLI arguments for debugging.
-dispatchEvents :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m)
-               => EventSubcommand -> m ()
+dispatchEvents :: (Database :> es, Log :> es, Concurrent :> es, IOE :> es)
+               => EventSubcommand -> Eff es ()
 dispatchEvents (EventRange options)  = do
   -- For defaults
   today <- liftIO $ utctDay <$> getCurrentTime
@@ -126,8 +125,10 @@ sortOnVariationTotal eventType events = case eventType of
       + ev ^. eventsEfitG5Count . field
       + ev ^. eventsChloeCount  . field
       + ev ^. eventsCosmoCount  . field
-      + ev ^. eventsAstroCount  . field
-      + ev ^. eventsMetroCount  . field
+      + ev ^. eventsAstroCount          . field
+      + ev ^. eventsMetroCount          . field
+      + ev ^. eventsMetroBaseCount      . field
+      + ev ^. eventsMetroConnectedCount . field
 
 -- | Show with lowercase output.
 showLower :: (Show a) => a -> String
@@ -146,37 +147,43 @@ takeMaybe :: Maybe Int -> [a] -> [a]
 takeMaybe (Just limit) xs = take limit xs
 takeMaybe Nothing xs      = xs
 
--- | Per-moment row: time + per-bike-type total counts (Boost, Iconic, EFit, EFitG5, CHLOE, Cosmo, Astro, Metro).
+-- | Per-moment row: time + per-vehicle-type total counts.
 data BikeCountsRow = BikeCountsRow
-  { bikeCountsDay      :: Day
-  , bikeCountsTime     :: TimeOfDay
-  , bikeCountsBoost    :: Int32
-  , bikeCountsIconic   :: Int32
-  , bikeCountsEfit     :: Int32
-  , bikeCountsEfitG5   :: Int32
-  , bikeCountsChloe    :: Int32
-  , bikeCountsCosmo    :: Int32
-  , bikeCountsAstro    :: Int32
-  , bikeCountsMetro    :: Int32
+  { bikeCountsDay            :: Day
+  , bikeCountsTime           :: TimeOfDay
+  , bikeCountsBoost          :: Int32
+  , bikeCountsIconic         :: Int32
+  , bikeCountsEfit           :: Int32
+  , bikeCountsEfitG5         :: Int32
+  , bikeCountsChloe          :: Int32
+  , bikeCountsCosmo          :: Int32
+  , bikeCountsAstro          :: Int32
+  , bikeCountsMetro          :: Int32
+  , bikeCountsMetroBase      :: Int32
+  , bikeCountsMetroConnected :: Int32
+  , bikeCountsTrailer        :: Int32
   }
 
-bikeCountsAtMoment :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m)
-                   => Day -> TimeOfDay -> m BikeCountsRow
+bikeCountsAtMoment :: (Database :> es, Log :> es)
+                   => Day -> TimeOfDay -> Eff es BikeCountsRow
 bikeCountsAtMoment day timeOfDay = do
   logInfo $ "Getting number of bikes by type in the system on " <> (T.pack . show) day <> " at " <> (T.pack . show) timeOfDay
   statusForMoment <- withPostgres $ runSelectReturningList $ select $
     queryLatestStatusBetweenExpr earliestTime latestTime
   pure BikeCountsRow
-    { bikeCountsDay     = day
-    , bikeCountsTime    = timeOfDay
-    , bikeCountsBoost   = totalBoost      statusForMoment
-    , bikeCountsIconic  = totalIconic     statusForMoment
-    , bikeCountsEfit    = totalEbikeEfit  statusForMoment
-    , bikeCountsEfitG5  = totalEbikeEfitG5 statusForMoment
-    , bikeCountsChloe   = totalChloe      statusForMoment
-    , bikeCountsCosmo   = totalCosmo      statusForMoment
-    , bikeCountsAstro   = totalAstro      statusForMoment
-    , bikeCountsMetro   = totalMetro      statusForMoment
+    { bikeCountsDay            = day
+    , bikeCountsTime           = timeOfDay
+    , bikeCountsBoost          = totalBoost          statusForMoment
+    , bikeCountsIconic         = totalIconic         statusForMoment
+    , bikeCountsEfit           = totalEbikeEfit      statusForMoment
+    , bikeCountsEfitG5         = totalEbikeEfitG5    statusForMoment
+    , bikeCountsChloe          = totalChloe          statusForMoment
+    , bikeCountsCosmo          = totalCosmo          statusForMoment
+    , bikeCountsAstro          = totalAstro          statusForMoment
+    , bikeCountsMetro          = totalMetro          statusForMoment
+    , bikeCountsMetroBase      = totalMetroBase      statusForMoment
+    , bikeCountsMetroConnected = totalMetroConnected statusForMoment
+    , bikeCountsTrailer        = totalTrailer        statusForMoment
     }
     where
       earliestTime, latestTime :: UTCTime
@@ -196,15 +203,19 @@ dayTimesRange startDay endDay = [(addDays n startDay, TimeOfDay h 0 0) | n <- [0
 
 
 totalBoost, totalIconic, totalEbikeEfit, totalEbikeEfitG5,
-  totalChloe, totalCosmo, totalAstro, totalMetro :: Num (Columnar f Int32) => [StationStatusT f] -> Columnar f Int32
-totalBoost       bikeCount = sum $ map (^. vehicleTypesAvailableBoost ) bikeCount
-totalIconic      bikeCount = sum $ map (^. vehicleTypesAvailableIconic) bikeCount
-totalEbikeEfit   bikeCount = sum $ map (^. vehicleTypesAvailableEfit  ) bikeCount
-totalEbikeEfitG5 bikeCount = sum $ map (^. vehicleTypesAvailableEfitG5) bikeCount
-totalChloe       bikeCount = sum $ map (^. vehicleTypesAvailableChloe ) bikeCount
-totalCosmo       bikeCount = sum $ map (^. vehicleTypesAvailableCosmo ) bikeCount
-totalAstro       bikeCount = sum $ map (^. vehicleTypesAvailableAstro ) bikeCount
-totalMetro       bikeCount = sum $ map (^. vehicleTypesAvailableMetro ) bikeCount
+  totalChloe, totalCosmo, totalAstro, totalMetro,
+  totalMetroBase, totalMetroConnected, totalTrailer :: Num (Columnar f Int32) => [StationStatusT f] -> Columnar f Int32
+totalBoost          bikeCount = sum $ map (^. vehicleTypesAvailableBoost         ) bikeCount
+totalIconic         bikeCount = sum $ map (^. vehicleTypesAvailableIconic        ) bikeCount
+totalEbikeEfit      bikeCount = sum $ map (^. vehicleTypesAvailableEfit          ) bikeCount
+totalEbikeEfitG5    bikeCount = sum $ map (^. vehicleTypesAvailableEfitG5        ) bikeCount
+totalChloe          bikeCount = sum $ map (^. vehicleTypesAvailableChloe         ) bikeCount
+totalCosmo          bikeCount = sum $ map (^. vehicleTypesAvailableCosmo         ) bikeCount
+totalAstro          bikeCount = sum $ map (^. vehicleTypesAvailableAstro         ) bikeCount
+totalMetro          bikeCount = sum $ map (^. vehicleTypesAvailableMetro         ) bikeCount
+totalMetroBase      bikeCount = sum $ map (^. vehicleTypesAvailableMetroBase     ) bikeCount
+totalMetroConnected bikeCount = sum $ map (^. vehicleTypesAvailableMetroConnected) bikeCount
+totalTrailer        bikeCount = sum $ map (^. vehicleTypesAvailableTrailer       ) bikeCount
 
 formatBikeCounts :: [BikeCountsRow] -> IO ()
 formatBikeCounts allCounts = Box.printBox table
@@ -212,32 +223,35 @@ formatBikeCounts allCounts = Box.printBox table
     col_day  = Box.vcat Box.left (showFn Dull White "Date"    : map (showFn Dull Green   . show . bikeCountsDay)  allCounts)
     col_time = Box.vcat Box.left (showFn Dull White "Time"    : map (showFn Vivid White  . show . bikeCountsTime) allCounts)
 
-    mech    r = bikeCountsBoost  r + bikeCountsIconic r
-    eBikes  r = bikeCountsEfit   r + bikeCountsEfitG5 r + bikeCountsCosmo r + bikeCountsAstro r + bikeCountsMetro r
-    other_  r = bikeCountsChloe  r
+    mech    r = bikeCountsBoost r + bikeCountsIconic r + bikeCountsMetroBase r + bikeCountsMetroConnected r
+    eBikes  r = bikeCountsEfit  r + bikeCountsEfitG5 r + bikeCountsCosmo r + bikeCountsAstro r + bikeCountsMetro r
+    other_  r = bikeCountsChloe r
     totalT  r = mech r + eBikes r + other_ r
 
-    col1  = Box.vcat Box.left (showFn Dull White   "Total"      : map (showFn Vivid Red    . show . totalT)              allCounts)
-    col2  = Box.vcat Box.left (showFn Dull Green   "Mechanical" : map (showFn Vivid Green  . show . mech)                allCounts)
-    col3  = Box.vcat Box.left (showFn Dull Red     "E-Bikes"    : map (showFn Vivid Red    . show . eBikes)              allCounts)
-    col4  = Box.vcat Box.left (showFn Dull Yellow  "Iconic"     : map (showFn Dull Yellow  . show . bikeCountsIconic)    allCounts)
-    col5  = Box.vcat Box.left (showFn Dull Yellow  "Boost"      : map (showFn Dull Yellow  . show . bikeCountsBoost)     allCounts)
-    col6  = Box.vcat Box.left (showFn Dull Yellow  "E-Fit"      : map (showFn Dull Yellow  . show . bikeCountsEfit)      allCounts)
-    col7  = Box.vcat Box.left (showFn Dull Yellow  "E-Fit G5"   : map (showFn Vivid Yellow . show . bikeCountsEfitG5)    allCounts)
-    col8  = Box.vcat Box.left (showFn Dull Cyan    "CHLOE"      : map (showFn Dull Cyan    . show . bikeCountsChloe)     allCounts)
-    col9  = Box.vcat Box.left (showFn Dull Cyan    "Cosmo"      : map (showFn Dull Cyan    . show . bikeCountsCosmo)     allCounts)
-    col10 = Box.vcat Box.left (showFn Dull Cyan    "Astro"      : map (showFn Dull Cyan    . show . bikeCountsAstro)     allCounts)
-    col11 = Box.vcat Box.left (showFn Dull Cyan    "Metro"      : map (showFn Dull Cyan    . show . bikeCountsMetro)     allCounts)
+    col1  = Box.vcat Box.left (showFn Dull White   "Total"           : map (showFn Vivid Red    . show . totalT)                   allCounts)
+    col2  = Box.vcat Box.left (showFn Dull Green   "Mechanical"      : map (showFn Vivid Green  . show . mech)                     allCounts)
+    col3  = Box.vcat Box.left (showFn Dull Red     "E-Bikes"         : map (showFn Vivid Red    . show . eBikes)                   allCounts)
+    col4  = Box.vcat Box.left (showFn Dull Yellow  "Iconic"          : map (showFn Dull Yellow  . show . bikeCountsIconic)         allCounts)
+    col5  = Box.vcat Box.left (showFn Dull Yellow  "Boost"           : map (showFn Dull Yellow  . show . bikeCountsBoost)          allCounts)
+    col6  = Box.vcat Box.left (showFn Dull Yellow  "E-Fit"           : map (showFn Dull Yellow  . show . bikeCountsEfit)           allCounts)
+    col7  = Box.vcat Box.left (showFn Dull Yellow  "E-Fit G5"        : map (showFn Vivid Yellow . show . bikeCountsEfitG5)         allCounts)
+    col8  = Box.vcat Box.left (showFn Dull Cyan    "CHLOE"           : map (showFn Dull Cyan    . show . bikeCountsChloe)          allCounts)
+    col9  = Box.vcat Box.left (showFn Dull Cyan    "Cosmo"           : map (showFn Dull Cyan    . show . bikeCountsCosmo)          allCounts)
+    col10 = Box.vcat Box.left (showFn Dull Cyan    "Astro"           : map (showFn Dull Cyan    . show . bikeCountsAstro)          allCounts)
+    col11 = Box.vcat Box.left (showFn Dull Cyan    "Metro"           : map (showFn Dull Cyan    . show . bikeCountsMetro)          allCounts)
+    col12 = Box.vcat Box.left (showFn Dull Cyan    "Metro Base"      : map (showFn Dull Cyan    . show . bikeCountsMetroBase)      allCounts)
+    col13 = Box.vcat Box.left (showFn Dull Cyan    "Metro Connected" : map (showFn Dull Cyan    . show . bikeCountsMetroConnected) allCounts)
+    col14 = Box.vcat Box.left (showFn Dull Magenta "Trailer"         : map (showFn Dull Magenta . show . bikeCountsTrailer)        allCounts)
 
     showFn :: ColorIntensity -> Color -> String -> Box.Box
     showFn intensity colour = Box.text . (unpack . colouredText intensity colour . pack)
     table = Box.hsep 2 Box.left
-      [col_day, col_time, col1, col2, col3, col4, col5, col6, col7, col8, col9, col10, col11]
+      [col_day, col_time, col1, col2, col3, col4, col5, col6, col7, col8, col9, col10, col11, col12, col13, col14]
 
 
 -- | Get (undockings, dockings) for a day.
-eventsForRange :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m)
-               => Maybe Int -> Day -> TimeOfDay -> Day -> TimeOfDay -> m [DockingEventsCount]
+eventsForRange :: Database :> es
+               => Maybe Int -> Day -> TimeOfDay -> Day -> TimeOfDay -> Eff es [DockingEventsCount]
 eventsForRange stationId earliestDay earliestTime latestDay latestTime = do
   -- Calculate number of dockings and undockings
   queryDockingEventsCount queryCondition
@@ -266,16 +280,19 @@ formatDockingEventsCount events = Box.printBox table
       , (c ^. eventsEfitG5Count . eventsCountUndockings, c ^. eventsEfitG5Count . eventsCountDockings, "E-Fit G5")
       , (c ^. eventsChloeCount  . eventsCountUndockings, c ^. eventsChloeCount  . eventsCountDockings, "CHLOE")
       , (c ^. eventsCosmoCount  . eventsCountUndockings, c ^. eventsCosmoCount  . eventsCountDockings, "Cosmo")
-      , (c ^. eventsAstroCount  . eventsCountUndockings, c ^. eventsAstroCount  . eventsCountDockings, "Astro")
-      , (c ^. eventsMetroCount  . eventsCountUndockings, c ^. eventsMetroCount  . eventsCountDockings, "Metro")
+      , (c ^. eventsAstroCount          . eventsCountUndockings, c ^. eventsAstroCount          . eventsCountDockings, "Astro")
+      , (c ^. eventsMetroCount          . eventsCountUndockings, c ^. eventsMetroCount          . eventsCountDockings, "Metro")
+      , (c ^. eventsMetroBaseCount      . eventsCountUndockings, c ^. eventsMetroBaseCount      . eventsCountDockings, "Metro Base")
+      , (c ^. eventsMetroConnectedCount . eventsCountUndockings, c ^. eventsMetroConnectedCount . eventsCountDockings, "Metro Connected")
+      , (c ^. eventsTrailerCount        . eventsCountUndockings, c ^. eventsTrailerCount        . eventsCountDockings, "Trailer")
       ]
 
     typeLabels :: [T.Text]
-    typeLabels = ["Boost", "Iconic", "E-Fit", "E-Fit G5", "CHLOE", "Cosmo", "Astro", "Metro"]
+    typeLabels = ["Boost", "Iconic", "E-Fit", "E-Fit G5", "CHLOE", "Cosmo", "Astro", "Metro", "Metro Base", "Metro Connected", "Trailer"]
 
-    -- Sums across all per-type pairs for a station.
-    totalUn c = sum [u | (u, _, _) <- typeRows c]
-    totalDk c = sum [d | (_, d, _) <- typeRows c]
+    -- Sums across bicycle types only (excluding Trailer).
+    totalUn c = sum [u | (u, _, lbl) <- typeRows c, lbl /= "Trailer"]
+    totalDk c = sum [d | (_, d, lbl) <- typeRows c, lbl /= "Trailer"]
 
     indexedRows = zip [1 :: Int ..] events
 

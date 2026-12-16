@@ -90,7 +90,7 @@ library
     exposed-modules:  Data.Time.Extras
                     , Text.Pretty.Simple.Extras
 
-                    , Haskbike.AppEnv
+                    , Haskbike.Effects.Log
                     , Haskbike.TimeInterval
                     , Haskbike.Version
                     
@@ -106,22 +106,12 @@ library
     -- Other library packages from which modules are imported.
     build-depends:  base
                   , co-log
-                  , exceptions
+                  , effectful
                   , githash
-                  , mtl
                   , pretty-simple
-                  , resource-pool >= 0.4.0.0
+                  , servant-client
                   , text
                   , time
-                  , unliftio
-
-                  , beam-postgres
-                  , postgresql-simple
-
-                  , http-client
-                  , http-client-tls
-                  , servant-client
-                  , servant-server
 
     -- Base language which the package is written in.
     default-language: GHC2021

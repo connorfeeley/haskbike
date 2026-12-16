@@ -100,14 +100,15 @@ executable haskbike
     -- Other library packages from which modules are imported.
     build-depends:    base
                     , haskbike-core
+                    , haskbike-client
+                    , haskbike-database
                     , haskbike-cli
 
-                    , co-log
-                    , mtl
+                    , effectful
                     , optparse-applicative
+                    , resource-pool >= 0.4.0.0
                     , text
                     , time
-                    , unliftio
 
                     , http-client
                     , http-client-tls
@@ -129,7 +130,6 @@ library
     -- Modules exported by the library.
     exposed-modules: Haskbike.CLI.Database
                    , Haskbike.CLI.Debug
-                   -- , API.DebugClient
                    , Haskbike.CLI.Events
                    , Haskbike.CLI.Options
                    , Haskbike.CLI.Options.Database
@@ -141,7 +141,6 @@ library
                    , Haskbike.CLI.Options.Replay
                    , Haskbike.CLI.Options.Command
                    , Haskbike.CLI.Poll
-                   -- , CLI.Poll.PollClientEnv
                    , Haskbike.CLI.Poll.Utils
                    , Haskbike.CLI.Query
                    , Haskbike.CLI.QueryFormat
@@ -169,16 +168,16 @@ library
                     , attoparsec
                     , boxes
                     , bytestring
-                    , co-log
                     , directory
+                    , effectful
                     , exceptions
                     , lens
                     , optparse-applicative
+                    , resource-pool >= 0.4.0.0
                     , text
                     , text-show
                     , time
                     , unliftio
-                    , mtl
 
                     , aeson
                     , servant
@@ -220,14 +219,13 @@ test-suite haskbike-cli-test
                     , haskbike-database
                     , haskbike-cli
                     , aeson
+                    , effectful
+                    , http-client
+                    , http-client-tls
                     , optparse-applicative
                     , postgresql-simple
                     , tasty
                     , tasty-hunit
+                    , text
                     , time
                     , unliftio
-                    , mtl
-                    , beam-core
-                    , exceptions
-                    , text
-                    , co-log

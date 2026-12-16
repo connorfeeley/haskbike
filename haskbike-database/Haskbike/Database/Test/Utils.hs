@@ -1,4 +1,5 @@
 {-# LANGUAGE BlockArguments            #-}
+{-# LANGUAGE DataKinds                 #-}
 {-# LANGUAGE FlexibleContexts          #-}
 {-# LANGUAGE FlexibleInstances         #-}
 {-# LANGUAGE ImpredicativeTypes        #-}
@@ -20,10 +21,10 @@ module Haskbike.Database.Test.Utils
      , initDBWithExportedDataDate
      , initDBWithStationQueryLogData
      , initDBWithStationTestData
-     , makeEnvForTest
      , manualSimpleStatus
      , manualStationInformation
      , manualStatus
+     , runLogForTest
      , setupTestDatabase
      , withTempDbM
      ) where
@@ -31,27 +32,26 @@ module Haskbike.Database.Test.Utils
 import           Control.Exception                           ( displayException, toException )
 import           Control.Lens
 import           Control.Monad                               ( forM_, void, (<=<) )
-import           Control.Monad.Catch                         ( MonadCatch )
 
 import           Data.Aeson
 import qualified Data.ByteString.Lazy                        as BL
 import           Data.Either.Combinators                     ( whenLeft )
-import           Data.Pool                                   ( Pool )
 import           Data.Time
 
 import           Database.Beam                               ( insert, insertExpressions, runInsert )
 import           Database.Postgres.Temp
-import           Database.PostgreSQL.Simple                  ( Connection, close, connectPostgreSQL )
+import           Database.PostgreSQL.Simple                  ( close, connectPostgreSQL )
 
-import           Haskbike.API.Client                         ( mkClientManager )
+import           Effectful
+
 import           Haskbike.API.ResponseWrapper
 import qualified Haskbike.API.StationInformation             as AT
 import qualified Haskbike.API.StationStatus                  as AT
 import qualified Haskbike.API.SystemInformation              as AT
 import           Haskbike.API.Utils
-import           Haskbike.AppEnv
 import           Haskbike.Database.BeamConvertable           ( BeamConvertable (..) )
 import           Haskbike.Database.BikeShare
+import           Haskbike.Database.Connection                ( mkDatabaseConnectionPoolFrom )
 import           Haskbike.Database.EndpointQueried
 import           Haskbike.Database.ImportExport
 import           Haskbike.Database.Operations
@@ -59,14 +59,14 @@ import           Haskbike.Database.Tables.QueryLogs
 import qualified Haskbike.Database.Tables.StationInformation as DB
 import qualified Haskbike.Database.Tables.StationStatus      as DB
 import           Haskbike.Database.Utils
-
-import           Network.HTTP.Client                         ( Manager )
+import           Haskbike.Effects.Database                   ( Database, runDatabase, withPostgres )
+import           Haskbike.Effects.Log                        ( Log, Severity, mkLogAction, runLogColog, runLogSilent )
 
 import           Paths_haskbike_database                     ( getDataFileName )
 
 import           Test.Tasty.HUnit
 
-import           UnliftIO                                    ( MonadIO, MonadUnliftIO, bracket, liftIO )
+import           UnliftIO                                    ( bracket )
 
 
 data LogConfig where
@@ -74,7 +74,7 @@ data LogConfig where
   LogAt  :: Severity -> LogConfig
 
 
-withTempDbM :: LogConfig -> AppM a -> AppM b -> IO b
+withTempDbM :: LogConfig -> Eff '[Database, Log, IOE] a -> Eff '[Database, Log, IOE] b -> IO b
 withTempDbM logConfig setup action = do
   -- Create temporary postgres database
   tempPgResult <- withConfig defaultConfig $ \db -> bracket
@@ -82,10 +82,10 @@ withTempDbM logConfig setup action = do
     (close <=< connectPostgreSQL) $ -- Shutdown step
     \connString -> do               -- Middle step
       connPool <- mkDatabaseConnectionPoolFrom connectPostgreSQL connString
-      currentTimeZone <- getCurrentTimeZone
-      clientManager <- mkClientManager
-      let env = makeEnvForTest logConfig currentTimeZone connPool clientManager
-      runAppM env (setup >> action)
+      runEff
+        . runLogForTest logConfig
+        . runDatabase False connPool
+        $ setup >> action
   -- Log error, if one occurred.
   whenLeft tempPgResult (putStrLn . displayException . toException)
   pure $ unwrapResult tempPgResult
@@ -93,25 +93,22 @@ withTempDbM logConfig setup action = do
     unwrapResult (Right x) = x
     unwrapResult _         = error "Temporary database setup failed"
 
-silenceLogs :: Env AppM -> Env AppM
-silenceLogs env = env { envLogAction = mempty }
-
-makeEnvForTest :: LogConfig -> TimeZone -> Pool Connection -> Manager -> Env AppM
-makeEnvForTest Silent           currentTimeZone connPool clientManager = silenceLogs (mainEnv Info False True currentTimeZone connPool clientManager :: Env AppM)
-makeEnvForTest (LogAt severity) currentTimeZone connPool clientManager = mainEnv severity False True currentTimeZone connPool clientManager :: Env AppM
+runLogForTest :: IOE :> es => LogConfig -> Eff (Log : es) a -> Eff es a
+runLogForTest Silent           = runLogSilent
+runLogForTest (LogAt severity) = runLogColog (mkLogAction severity True)
 
 
 -- * Test setup.
 
 -- | Initialize empty database from exported station information and station status JSON.
-initDBWithExportedData :: (HasEnv env m, MonadIO m, MonadFail m, MonadUnliftIO m, MonadCatch m)
-                       => m ([DB.StationInformation], [DB.StationStatus])
+initDBWithExportedData :: (Database :> es, Log :> es, IOE :> es)
+                       => Eff es ([DB.StationInformation], [DB.StationStatus])
 initDBWithExportedData = do
   importDbTestData "test/dumps/" "station_information_2023-10-30.json" "station_status_2023-10-30_2023-10-30.json"
 
 -- | Initialize empty database from exported station information and station status JSON.
-initDBWithExportedDataDate :: (HasEnv env m, MonadIO m, MonadFail m, MonadUnliftIO m, MonadCatch m)
-                           => Maybe Int -> Day -> Day -> m ([DB.StationInformation], [DB.StationStatus])
+initDBWithExportedDataDate :: (Database :> es, Log :> es, IOE :> es)
+                           => Maybe Int -> Day -> Day -> Eff es ([DB.StationInformation], [DB.StationStatus])
 initDBWithExportedDataDate stationId startDay endDay = do
   importDbTestDataNew "test/dumps/" infoDumpPath statusDumpPath
   where
@@ -123,7 +120,7 @@ initDBWithExportedDataDate stationId startDay endDay = do
 
 
 -- | Initialize empty database from the test station information response and all 22 station status responses.
-initDBWithStationTestData :: (HasEnv env m, MonadIO m, MonadFail m, MonadUnliftIO m, MonadCatch m) => m ()
+initDBWithStationTestData :: (Database :> es, IOE :> es) => Eff es ()
 initDBWithStationTestData = do
   -- Station information
   infoResp <- liftIO $ getDecodedFileInformation infoJsonPath
@@ -142,7 +139,7 @@ initDBWithStationTestData = do
 
 
 -- | Initialize empty database from the test station information response, all station status responses, and generated query log records.
-initDBWithStationQueryLogData :: (HasEnv env m, MonadIO m, MonadFail m, MonadUnliftIO m, MonadCatch m) => m ()
+initDBWithStationQueryLogData :: (Database :> es, IOE :> es) => Eff es ()
 initDBWithStationQueryLogData = do
   -- Station information
   infoResp <- liftIO $ getDecodedFileInformation infoJsonPath
@@ -237,7 +234,7 @@ manualSimpleStatus =
   , \t -> mkStatusSimple t 1 0 1 0 -- (14) Dock an Iconic.
   ]
 
-setupTestDatabase :: AppM ()
+setupTestDatabase :: Database :> es => Eff es ()
 setupTestDatabase = do
   void dropTables
   void migrateDB

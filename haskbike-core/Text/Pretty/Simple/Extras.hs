@@ -14,7 +14,7 @@ import qualified Data.Text.Lazy     as TextL
 
 import           Text.Pretty.Simple
 
-import           UnliftIO           ( MonadIO )
+import           Control.Monad.IO.Class ( MonadIO )
 
 
 -- | pPrint with compact output.

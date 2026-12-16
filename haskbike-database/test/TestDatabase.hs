@@ -33,21 +33,21 @@ module TestDatabase
 
 import           Control.Lens                                hiding ( reuse )
 import           Control.Monad                               ( unless )
-import           Control.Monad.Catch                         ( MonadCatch )
 
 import           Data.Functor                                ( void )
 import           Data.Int                                    ( Int32 )
 import           Data.Time
 
-import           Database.Beam
+import           Database.Beam                               hiding ( Database )
 import           Database.Beam.Postgres
+
+import           Effectful
 
 import           Haskbike.API.ResponseWrapper
 import qualified Haskbike.API.StationInformation             as AT
 import qualified Haskbike.API.SystemInformation              as AT
 import           Haskbike.API.Utils                          ( StationStatusSimple (..), baseStatus,
                                                                stationStatusFromSimple )
-import           Haskbike.AppEnv
 import           Haskbike.Database.EventCounts
 import           Haskbike.Database.Expressions
 import           Haskbike.Database.Operations
@@ -56,10 +56,11 @@ import           Haskbike.Database.Tables.StationInformation
 import           Haskbike.Database.Tables.StationStatus
 import           Haskbike.Database.Tables.SystemInformation
 import           Haskbike.Database.Test.Utils
+import           Haskbike.Effects.Database                   ( Database, withPostgres )
 
 import           Test.Tasty.HUnit
 
-import           UnliftIO                                    ( MonadUnliftIO, try )
+import           UnliftIO                                    ( try )
 
 
 -- | HUnit test for inserting system information.
@@ -245,7 +246,7 @@ unit_insertNewerStatusRecords = withTempDbM Silent setupTestDatabase $ do
   liftIO $ assertBool "Station 7001 record is unchanged" (not (has (traverse . statusInfoId . unInformationStationId . only 7001) inserted))
 
 
-doInsertNewerStatusRecords :: (HasEnv env m, MonadCatch m) => m [StationStatus]
+doInsertNewerStatusRecords :: (Database :> es, IOE :> es) => Eff es [StationStatus]
 doInsertNewerStatusRecords = do
   infoResp    <- liftIO $ getDecodedFileInformation "test/json/station_information-1.json"
   statusResp1 <- liftIO $ getDecodedFileStatus      "test/json/station_status-1.json"
@@ -275,7 +276,7 @@ unit_insertNewerStatusRecordsInsert = withTempDbM Silent setupTestDatabase $ do
 
 
 -- | Insert station statuses (1) into a database, then (2).
-doStatusInsertOnce :: (HasEnv env m, MonadCatch m) => m [StationStatus] -- ^ Result of inserting station statuses.
+doStatusInsertOnce :: (Database :> es, IOE :> es) => Eff es [StationStatus] -- ^ Result of inserting station statuses.
 doStatusInsertOnce = do
   infoResp    <- liftIO $ getDecodedFileInformation "test/json/station_information-1.json"
   statusResp1 <- liftIO $ getDecodedFileStatus      "test/json/station_status-1.json"
@@ -299,7 +300,7 @@ unit_insertNewerStatusRecordsInsertTwice = withTempDbM Silent setupTestDatabase 
 
 
 -- | Insert station statuses (1) into a database, then (2), then (2) again.
-doStatusInsertTwice :: (HasEnv env m, MonadCatch m) => m [StationStatus] -- ^ Result of inserting updated station statuses.
+doStatusInsertTwice :: (Database :> es, IOE :> es) => Eff es [StationStatus] -- ^ Result of inserting updated station statuses.
 doStatusInsertTwice = do
   infoResp    <- liftIO $ getDecodedFileInformation "test/json/station_information-1.json"
   statusResp1 <- liftIO $ getDecodedFileStatus "test/json/station_status-1.json"
@@ -404,7 +405,7 @@ unit_queryDockingUndockingCount = withTempDbM Silent (setupTestDatabase >> initD
     thresholds7148  = [ EarliestTime (UTCTime (read "2023-09-01") (timeOfDayToTime midnight)), LatestTime (UTCTime (read "2023-09-15") (timeOfDayToTime (read "17:36:37.0"))) ]
 
 
-checkConditions :: (HasEnv env m, MonadCatch m, MonadUnliftIO m) => Int32 -> [StatusThreshold] -> Int -> Int -> m ()
+checkConditions :: (Database :> es, IOE :> es) => Int32 -> [StatusThreshold] -> Int -> Int -> Eff es ()
 checkConditions stationId thresholds expectDockings expectUndockings = do
   eventCountsForStation <- findInList stationId <$> queryDockingEventsCount (StatusVariationQuery (Just stationId) thresholds)
   liftIO $ assertEqual ("Expected number of undockings at station " ++ show stationId)

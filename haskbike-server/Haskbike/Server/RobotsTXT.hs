@@ -12,19 +12,15 @@ module Haskbike.Server.RobotsTXT
      , robotsHandler
      , robotsTxtHandler
      ) where
-import           Control.Monad.Catch    ( MonadCatch, MonadThrow )
-
 import qualified Data.ByteString.Char8  as BSW
 import           Data.Maybe             ( catMaybes )
 
-import           GHC.Generics           ( Generic )
+import           Effectful              ( Eff )
 
-import           Haskbike.ServerEnv
+import           GHC.Generics           ( Generic )
 
 import           Servant
 import           Servant.Server.Generic
-
-import           UnliftIO
 
 -- * API handler.
 
@@ -34,10 +30,10 @@ data RobotsAPI mode where
     } -> RobotsAPI mode
   deriving stock Generic
 
-robotsHandler :: (HasEnv env m, MonadIO m, MonadCatch m, MonadUnliftIO m, MonadIO m) => RobotsAPI (AsServerT m)
-robotsHandler =  RobotsAPI robotsTxtHandler
+robotsHandler :: RobotsAPI (AsServerT (Eff es))
+robotsHandler = RobotsAPI robotsTxtHandler
 
-robotsTxtHandler :: (MonadIO m, MonadThrow m) => m BSW.ByteString
+robotsTxtHandler :: Eff es BSW.ByteString
 robotsTxtHandler = pure $
   packRobots $ makeRobots AllUA AllAllowed (Just 1) ["debug", "data"]
 

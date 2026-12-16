@@ -12,9 +12,6 @@ module Haskbike.Database.Schema.V005.Migrations
 
 import           Control.Arrow                                    ( (>>>) )
 import           Control.Monad
-import           Control.Monad.Catch                              ( MonadCatch, MonadThrow )
-
-import           Data.Pool                                        ( withResource )
 
 import           Database.Beam.Migrate
 import           Database.Beam.Migrate.Simple
@@ -22,7 +19,8 @@ import           Database.Beam.Postgres
 import qualified Database.Beam.Postgres.Migrate                   as Pg
 import           Database.PostgreSQL.Simple
 
-import           Haskbike.AppEnv
+import           Effectful
+
 import           Haskbike.Database.Schema.V001.Migrations         ( allowDestructive )
 import qualified Haskbike.Database.Schema.V001.StationInformation as V001
 import qualified Haskbike.Database.Schema.V001.StationStatus      as V001
@@ -30,8 +28,7 @@ import qualified Haskbike.Database.Schema.V001.SystemInformation  as V001
 import qualified Haskbike.Database.Schema.V004.BikeShare          as V004
 import qualified Haskbike.Database.Schema.V004.Migrations         as V004
 import qualified Haskbike.Database.Schema.V004.StationOccupancy   as V004
-
-import           UnliftIO
+import           Haskbike.Effects.Database                        ( Database, withDbConnection, withPostgres )
 
 
 -- | V005 step: same table set as V004, no Beam-tracked schema change.
@@ -62,8 +59,8 @@ migration =
     description = "Add (info_station_id, last_reported) btree index on station_status. Critical for per-station time-bounded queries (integrateColumns, queryDockingEventsCount, queryStationStatusBetween, station_occupancy cache fill); without it those queries seq-scan station_status."
 
 
-migrateDB :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m)
-          => m (Maybe (CheckedDatabaseSettings Postgres V004.BikeshareDb))
+migrateDB :: Database :> es
+          => Eff es (Maybe (CheckedDatabaseSettings Postgres V004.BikeshareDb))
 migrateDB = do
   checkedDbSettings <- withPostgres $
     bringUpToDateWithHooks
@@ -74,7 +71,7 @@ migrateDB = do
   -- Idempotent raw-SQL migrations applied after the Beam chain. All are
   -- @CREATE INDEX IF NOT EXISTS@ / @ADD COLUMN IF NOT EXISTS@ / etc., so
   -- replays are no-ops.
-  withConnPool >>= \pool -> void . liftIO . withResource pool $ \conn -> withTransaction conn $ do
+  withDbConnection $ \conn -> void . withTransaction conn $ do
     forM_ V001.extraVehicleTypeColumnMigrations           $ \mig -> execute_ conn mig
     forM_ V001.extraInfoIndexMigrations                   $ \mig -> execute_ conn mig
     forM_ V001.extraSystemInformationCountIndexMigrations $ \mig -> execute_ conn mig

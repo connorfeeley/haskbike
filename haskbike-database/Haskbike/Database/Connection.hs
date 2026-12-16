@@ -6,16 +6,28 @@ module Haskbike.Database.Connection
      , connectTestDb
      , dbnameProduction
      , dbnameTest
+     , mkDatabaseConnectionPool
+     , mkDatabaseConnectionPoolFrom
+     , mkDbConnectInfo
      , mkDbParams
      ) where
 
-import           Data.String            ( IsString (..) )
+import           Control.Monad              ( when )
+import           Control.Monad.IO.Class     ( MonadIO (..) )
 
-import           Database.Beam.Postgres
+import           Data.Maybe                 ( fromMaybe, isNothing )
+import           Data.Pool                  ( Pool, defaultPoolConfig, newPool )
+import           Data.String                ( IsString (..) )
+import           Data.Word                  ( Word16 )
 
-import           Haskbike.AppEnv
+import           Database.Beam.Postgres     ( ConnectInfo (..), Connection, close, connect, connectPostgreSQL )
+import           Database.PostgreSQL.Simple ( defaultConnectInfo )
 
-import           System.Environment     ( lookupEnv )
+import           GHC.Conc                   ( numCapabilities )
+
+import           System.Environment         ( lookupEnv )
+
+import           Text.Read                  ( readMaybe )
 
 
 -- | The name of the production database.
@@ -61,3 +73,31 @@ mkDbParams name = do
     mkParam :: String -> String -> Maybe String -> IO String
     mkParam defaultVal prefix = maybe (pure defaultVal) (pure . (prefix ++))
 
+
+mkDatabaseConnectionPool :: MonadIO m => ConnectInfo -> m (Pool Connection)
+mkDatabaseConnectionPool = mkDatabaseConnectionPoolFrom connect
+{-# INLINE mkDatabaseConnectionPool #-}
+mkDatabaseConnectionPoolFrom :: MonadIO m => (t -> IO Connection) -> t -> m (Pool Connection)
+mkDatabaseConnectionPoolFrom connectFn param = liftIO $ do
+  envSize <- lookupEnv "HASKBIKE_PG_POOL_SIZE"
+  let poolSize = case (readMaybe :: String -> Maybe Int) =<< envSize of
+        Just n | n > 0 -> n
+        _              -> numCapabilities
+  newPool $ defaultPoolConfig (connectFn param) close 5 poolSize
+{-# INLINE mkDatabaseConnectionPoolFrom #-}
+-- | Construct a 'ConnectInfo' using values from the HASKBIKE_{PGDBHOST,USERNAME,PASSWORD} environment variables.
+mkDbConnectInfo :: MonadIO m => String -> m ConnectInfo
+mkDbConnectInfo dbName = liftIO $ do
+  envPgDbHostParam <- lookupEnv "HASKBIKE_PGDBHOST"
+  envPgDbPortParam <- lookupEnv "HASKBIKE_PGDBPORT"
+  envUsernameParam <- lookupEnv "HASKBIKE_USERNAME"
+  envPasswordParam <- lookupEnv "HASKBIKE_PASSWORD"
+  when (isNothing envPgDbHostParam) $ putStrLn "No HASKBIKE_PGDBHOST value found, using default"
+  when (isNothing envPgDbPortParam) $ putStrLn "No HASKBIKE_PGDBPORT value found, using default"
+  when (isNothing envUsernameParam) $ putStrLn "No HASKBIKE_USERNAME value found, using default"
+  when (isNothing envPasswordParam) $ putStrLn "No HASKBIKE_PASSWORD value found, using default"
+  pure $ ConnectInfo (fromMaybe (connectHost     defaultConnectInfo) envPgDbHostParam)
+                     (fromMaybe (connectPort     defaultConnectInfo) ((readMaybe :: String -> Maybe Word16) =<< envPgDbPortParam))
+                     (fromMaybe (connectUser     defaultConnectInfo) envUsernameParam)
+                     (fromMaybe (connectPassword defaultConnectInfo) envPasswordParam)
+                     dbName

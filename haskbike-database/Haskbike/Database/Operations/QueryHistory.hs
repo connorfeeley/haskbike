@@ -10,25 +10,26 @@ module Haskbike.Database.Operations.QueryHistory
      ) where
 
 import           Control.Lens                       hiding ( reuse, (<.) )
-import           Control.Monad.Catch                ( MonadCatch )
 
 import           Data.Int                           ( Int32 )
 import           Data.Time                          ( UTCTime )
 
-import           Database.Beam
+import           Database.Beam                      hiding ( Database )
 import           Database.Beam.Postgres
 import qualified Database.Beam.Postgres             as Pg
 
-import           Haskbike.AppEnv
+import           Effectful
+
 import           Haskbike.Database.BikeShare
 import           Haskbike.Database.EndpointQueried  ( EndpointQueried )
 import           Haskbike.Database.Tables.QueryLogs
+import           Haskbike.Effects.Database          ( Database, withPostgres )
 
 import           Prelude                            hiding ( log )
 
-queryHistory :: (MonadCatch m, HasEnv env m)
+queryHistory :: Database :> es
              => Maybe EndpointQueried
-             -> m [(EndpointQueried, (Int32, Double, Maybe UTCTime), (Int32, Double, Maybe UTCTime), (Int32, Double, Maybe UTCTime))]
+             -> Eff es [(EndpointQueried, (Int32, Double, Maybe UTCTime), (Int32, Double, Maybe UTCTime), (Int32, Double, Maybe UTCTime))]
 queryHistory ep = (withPostgres . runSelectReturningList . selectWith) (queryHistoryE ep)
 
 -- | Expression to calculate query statistics for each endpoint.

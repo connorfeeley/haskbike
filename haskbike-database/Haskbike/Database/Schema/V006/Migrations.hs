@@ -15,9 +15,6 @@ module Haskbike.Database.Schema.V006.Migrations
 
 import           Control.Arrow                                    ( (>>>) )
 import           Control.Monad
-import           Control.Monad.Catch                              ( MonadCatch, MonadThrow )
-
-import           Data.Pool                                        ( withResource )
 
 import           Database.Beam.Migrate
 import           Database.Beam.Migrate.Simple
@@ -25,7 +22,8 @@ import           Database.Beam.Postgres
 import qualified Database.Beam.Postgres.Migrate                   as Pg
 import           Database.PostgreSQL.Simple
 
-import           Haskbike.AppEnv
+import           Effectful
+
 import           Haskbike.Database.Schema.V001.Migrations         ( allowDestructive )
 import qualified Haskbike.Database.Schema.V001.StationInformation as V001
 import qualified Haskbike.Database.Schema.V001.StationStatus      as V001
@@ -35,8 +33,7 @@ import qualified Haskbike.Database.Schema.V004.StationOccupancy   as V004
 import qualified Haskbike.Database.Schema.V005.Migrations         as V005
 import qualified Haskbike.Database.Schema.V006.BikeShare          as V006
 import qualified Haskbike.Database.Schema.V006.QueryLogs          as V006
-
-import           UnliftIO
+import           Haskbike.Effects.Database                        ( Database, withDbConnection, withPostgres )
 
 
 -- | V006 step: adds the nullable @replayed_at@ column to @queries@ via
@@ -66,8 +63,8 @@ migration =
     description = "Add replayed_at column to queries (replay tracking for failed API queries)."
 
 
-migrateDB :: (HasEnv env m, MonadIO m, MonadThrow m, MonadCatch m, MonadUnliftIO m)
-          => m (Maybe (CheckedDatabaseSettings Postgres V006.BikeshareDb))
+migrateDB :: Database :> es
+          => Eff es (Maybe (CheckedDatabaseSettings Postgres V006.BikeshareDb))
 migrateDB = do
   checkedDbSettings <- withPostgres $
     bringUpToDateWithHooks
@@ -78,7 +75,7 @@ migrateDB = do
   -- Idempotent raw-SQL migrations applied after the Beam chain. All are
   -- @CREATE INDEX IF NOT EXISTS@ / @ADD COLUMN IF NOT EXISTS@ / etc., so
   -- replays are no-ops.
-  withConnPool >>= \pool -> void . liftIO . withResource pool $ \conn -> withTransaction conn $ do
+  withDbConnection $ \conn -> void . withTransaction conn $ do
     forM_ V001.extraVehicleTypeColumnMigrations           $ \mig -> execute_ conn mig
     forM_ V001.extraInfoIndexMigrations                   $ \mig -> execute_ conn mig
     forM_ V001.extraSystemInformationCountIndexMigrations $ \mig -> execute_ conn mig

@@ -15,10 +15,7 @@ module Haskbike.Database.ImportExport
 import qualified Codec.Compression.Zstd                      as Z
 import qualified Codec.Compression.Zstd.Lazy                 as ZL
 
-import           Colog                                       ( logDebug, logError, logInfo )
-
 import           Control.Lens
-import           Control.Monad.Catch                         ( MonadCatch )
 
 import           Data.Aeson                                  ( ToJSON, eitherDecode, eitherDecodeStrict, encode )
 import qualified Data.ByteString                             as B
@@ -27,19 +24,20 @@ import           Data.List                                   ( nub )
 import qualified Data.Text                                   as T
 import           Data.Time
 
-import           Database.Beam
+import           Database.Beam                               hiding ( Database )
 import           Database.Beam.Postgres                      ( Postgres )
 import           Database.Beam.Postgres.Full                 ( lateral_ )
 
+import           Effectful
+
 import qualified Haskbike.API.StationInformation             as AT
 import qualified Haskbike.API.StationStatus                  as AT
-import           Haskbike.AppEnv
 import           Haskbike.Database.BikeShare
 import           Haskbike.Database.Operations
 import           Haskbike.Database.Tables.StationInformation
 import           Haskbike.Database.Tables.StationStatus
-
-import           UnliftIO
+import           Haskbike.Effects.Database                   ( Database, withPostgres )
+import           Haskbike.Effects.Log                        ( Log, logDebug, logError, logInfo )
 
 
 -- * Export functions.
@@ -49,7 +47,7 @@ Export table data to a JSON file.
 
 >>> exportDbTestData "test/dumps/" (fromGregorian 2023 10 30) (fromGregorian 2023 10 30)
 -}
-exportDbTestData :: (MonadCatch m, HasEnv env m) => FilePath -> Maybe Int -> Day -> Day -> m (FilePath, FilePath)
+exportDbTestData :: (Database :> es, Log :> es, IOE :> es) => FilePath -> Maybe Int -> Day -> Day -> Eff es (FilePath, FilePath)
 exportDbTestData outputDir stationId startDay endDay = do
   logInfo "Querying station status in range and related station information."
   result <- queryDbTestData stationId (dayMidnight startDay) (dayNoon endDay)
@@ -82,7 +80,7 @@ Query for database export.
   (UTCTime (fromGregorian 2024 01 03) (timeOfDayToTime midnight))
   (UTCTime (fromGregorian 2024 01 04) (timeOfDayToTime (TimeOfDay 12 0 0)))
 -}
-queryDbTestData :: (HasEnv env m, MonadCatch m) => Maybe Int -> UTCTime -> UTCTime -> m [(StationInformation, StationStatus)]
+queryDbTestData :: (Database :> es, Log :> es) => Maybe Int -> UTCTime -> UTCTime -> Eff es [(StationInformation, StationStatus)]
 queryDbTestData stationId startTime endTime = do
   logInfo "Querying data to export."
   withPostgres $ runSelectReturningList $ select $ do
@@ -129,8 +127,8 @@ Export table data to a JSON file.
 
 >>> importDbTestDataNew "test/dumps/" "station_information_2023-10-30.json" "station_status_2023-10-29_2023-10-30.json"
 -}
-importDbTestDataNew :: (HasEnv env m, MonadIO m, MonadFail m, MonadUnliftIO m, MonadCatch m)
-                    => FilePath -> FilePath -> FilePath -> m ([StationInformationT Identity], [StationStatusT Identity])
+importDbTestDataNew :: (Database :> es, Log :> es, IOE :> es)
+                    => FilePath -> FilePath -> FilePath -> Eff es ([StationInformationT Identity], [StationStatusT Identity])
 importDbTestDataNew inputDir infoFile statusFile = do
   info   <-   importDbTestDataInfo inputDir infoFile
   status <- importDbTestDataStatus inputDir statusFile
@@ -143,8 +141,8 @@ Import station information from a JSON file.
 
 >>> importDbTestDataInfo "test/dumps/" "station_information_2023-10-30.json"
 -}
-importDbTestDataInfo :: (MonadCatch m, HasEnv env m)
-                     => FilePath -> FilePath -> m [StationInformationT Identity]
+importDbTestDataInfo :: (Database :> es, Log :> es, IOE :> es)
+                     => FilePath -> FilePath -> Eff es [StationInformationT Identity]
 importDbTestDataInfo inputDir filePrefix = do
   logDebug $ T.pack ("Reading station information from file: " <> show filePath)
   contents <- liftIO . BL.readFile $ filePath
@@ -166,8 +164,8 @@ Import station status from a JSON file.
 
 >>> importDbTestDataStatus' "test/dumps/" "station_status_2023-10-29_2023-10-30.json"
 -}
-importDbTestDataStatus :: (MonadCatch m, HasEnv env m)
-                       => FilePath -> FilePath -> m [StationStatus]
+importDbTestDataStatus :: (Database :> es, Log :> es, IOE :> es)
+                       => FilePath -> FilePath -> Eff es [StationStatus]
 importDbTestDataStatus inputDir filePrefix = do
   logDebug $ T.pack ("Reading station status from file: " <> show filePath)
   contents <- liftIO . BL.readFile $ filePath
@@ -183,8 +181,8 @@ importDbTestDataStatus inputDir filePrefix = do
     filePath = inputDir <> filePrefix <> ".zst"
 
 -- | Strict version of 'importDbTestDataInfo'.
-importDbTestDataInfo' :: (MonadCatch m, HasEnv env m)
-                      => FilePath -> FilePath -> m [StationInformationT Identity]
+importDbTestDataInfo' :: (Database :> es, Log :> es, IOE :> es)
+                      => FilePath -> FilePath -> Eff es [StationInformationT Identity]
 importDbTestDataInfo' inputDir filePrefix = do
   logDebug $ T.pack ("Reading station information from file: " <> show filePath)
   contents <- liftIO . B.readFile $ filePath
@@ -205,8 +203,8 @@ importDbTestDataInfo' inputDir filePrefix = do
     filePath = inputDir <> filePrefix <> ".zst"
 
 -- | Strict version of 'importDbTestDataStatus'.
-importDbTestDataStatus' :: (MonadCatch m, HasEnv env m)
-                        => FilePath -> FilePath -> m [StationStatus]
+importDbTestDataStatus' :: (Database :> es, Log :> es, IOE :> es)
+                        => FilePath -> FilePath -> Eff es [StationStatus]
 importDbTestDataStatus' inputDir filePrefix = do
   logDebug $ T.pack ("Reading station status from file: " <> show filePath)
   contents <- liftIO . B.readFile $ filePath
@@ -227,8 +225,8 @@ importDbTestDataStatus' inputDir filePrefix = do
 
 -- * Old importers.
 
-importTestDataStatus :: (MonadCatch m, HasEnv env m)
-                     => FilePath -> FilePath -> m [StationStatus]
+importTestDataStatus :: (Database :> es, Log :> es, IOE :> es)
+                     => FilePath -> FilePath -> Eff es [StationStatus]
 importTestDataStatus inputDir filePrefix = do
   logDebug $ T.pack ("Reading station status from file: " <> show filePath)
   contents <- liftIO . BL.readFile $ filePath
@@ -241,8 +239,8 @@ importTestDataStatus inputDir filePrefix = do
   where
     filePath = inputDir <> filePrefix
 
-importTestDataInfo :: (MonadCatch m, HasEnv env m)
-                   => FilePath -> FilePath -> m [StationInformation]
+importTestDataInfo :: (Database :> es, Log :> es, IOE :> es)
+                   => FilePath -> FilePath -> Eff es [StationInformation]
 importTestDataInfo inputDir filePrefix = do
   logDebug $ T.pack ("Reading station information from file: " <> show filePath)
   contents <- liftIO . BL.readFile $ filePath
@@ -257,8 +255,8 @@ importTestDataInfo inputDir filePrefix = do
     filePath = inputDir <> filePrefix
 
 
-importDbTestData :: (HasEnv env m, MonadIO m, MonadFail m, MonadUnliftIO m, MonadCatch m)
-                    => FilePath -> FilePath -> FilePath -> m ([StationInformationT Identity], [StationStatusT Identity])
+importDbTestData :: (Database :> es, Log :> es, IOE :> es)
+                    => FilePath -> FilePath -> FilePath -> Eff es ([StationInformationT Identity], [StationStatusT Identity])
 importDbTestData inputDir infoFile statusFile = do
   info   <-   importTestDataInfo inputDir infoFile
   status <- importTestDataStatus inputDir statusFile

@@ -13,11 +13,11 @@ module Haskbike.API.ClientLifted
      , versionsM
      ) where
 
-import           Colog                           ( logException )
-
 import           Control.Monad.Catch             ( MonadCatch, MonadThrow, throwM )
 
 import           Data.Aeson                      ( Object )
+
+import           Effectful
 
 import           Haskbike.API.APIVersion
 import           Haskbike.API.BikeShare
@@ -30,27 +30,21 @@ import           Haskbike.API.SystemInformation
 import           Haskbike.API.SystemPricingPlan
 import           Haskbike.API.SystemRegion
 import           Haskbike.API.VehicleTypeFull
-import           Haskbike.AppEnv
+import           Haskbike.Effects.GbfsClient     ( GbfsClient, runGbfsQuery )
+import           Haskbike.Effects.Log            ( Log, logException )
 
 import           Prelude                         hiding ( log )
 
 import           Servant.Client
 
-import           UnliftIO
+
+runQueryM :: GbfsClient :> es => ClientM a -> Eff es (Either ClientError a)
+runQueryM = runGbfsQuery
 
 
-runQueryM :: (HasEnv env m, MonadIO m, MonadThrow m) => ClientM a -> m (Either ClientError a)
-runQueryM query = do
-  clientManager <- getClientManager
-  baseUrl <- getBaseUrl
-  liftIO $ runClientM query (mkClientEnv clientManager baseUrl)
-
-
-liftClientM :: (HasEnv env m, MonadIO m, MonadThrow m) => ClientM a -> m a
+liftClientM :: (GbfsClient :> es, Log :> es) => ClientM a -> Eff es a
 liftClientM clientM = do
-  baseUrl <- getBaseUrl
-  manager <- getClientManager
-  eitherResult <- liftIO $ runClientM clientM (mkClientEnv manager baseUrl)
+  eitherResult <- runGbfsQuery clientM
   case eitherResult of
     Left err -> do
       logException err
@@ -58,30 +52,30 @@ liftClientM clientM = do
     Right res -> return res
 
 
-versionsM :: (HasEnv env m, MonadIO m, MonadThrow m)
-          => m (ResponseWrapper [APIVersion])
+versionsM :: (GbfsClient :> es, Log :> es)
+          => Eff es (ResponseWrapper [APIVersion])
 versionsM = liftClientM versions
 
-vehicleTypesM :: (HasEnv env m, MonadIO m, MonadThrow m)
-              => m (ResponseWrapper [VehicleTypeFull])
+vehicleTypesM :: (GbfsClient :> es, Log :> es)
+              => Eff es (ResponseWrapper [VehicleTypeFull])
 vehicleTypesM = liftClientM vehicleTypes
 
-stationInformationM :: (HasEnv env m, MonadIO m, MonadThrow m)
-                    => m (ResponseWrapper [StationInformation])
+stationInformationM :: (GbfsClient :> es, Log :> es)
+                    => Eff es (ResponseWrapper [StationInformation])
 stationInformationM = liftClientM stationInformation
 
-stationStatusM :: (HasEnv env m, MonadIO m, MonadThrow m)
-               => m (ResponseWrapper [StationStatus])
+stationStatusM :: (GbfsClient :> es, Log :> es)
+               => Eff es (ResponseWrapper [StationStatus])
 stationStatusM = liftClientM stationStatus
 
-systemRegionsM :: (HasEnv env m, MonadIO m, MonadThrow m)
-               => m (ResponseWrapper [SystemRegion])
+systemRegionsM :: (GbfsClient :> es, Log :> es)
+               => Eff es (ResponseWrapper [SystemRegion])
 systemRegionsM = liftClientM systemRegions
 
-systemInformationM :: (HasEnv env m, MonadIO m, MonadThrow m)
-                   => m (ResponseWrapper SystemInformation)
+systemInformationM :: (GbfsClient :> es, Log :> es)
+                   => Eff es (ResponseWrapper SystemInformation)
 systemInformationM = liftClientM systemInformation
 
-systemPricingPlansM :: (HasEnv env m, MonadIO m, MonadThrow m)
-                    => m (ResponseWrapper [SystemPricingPlan])
+systemPricingPlansM :: (GbfsClient :> es, Log :> es)
+                    => Eff es (ResponseWrapper [SystemPricingPlan])
 systemPricingPlansM = liftClientM systemPricingPlans

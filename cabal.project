@@ -4,6 +4,7 @@ packages:
   haskbike-database
   haskbike-server
   haskbike-cli
+  haskbike-repl
 
 source-repository-package
   type: git
