@@ -31,9 +31,9 @@ import           Text.Printf                            ( printf )
 
 
 data Database :: Effect where
-  RunPg         :: Pg a -> Database m a
+  RunPg            :: Pg a -> Database m a
   RunPgTransaction :: Pg a -> Database m a
-  WithConnection :: (Connection -> IO a) -> Database m a
+  WithConnection   :: (Connection -> IO a) -> Database m a
 
 type instance DispatchOf Database = 'Dynamic
 
