@@ -11,18 +11,14 @@ module Haskbike.Database.Operations.Factors
      ) where
 
 import           Data.Aeson
-import           Data.Int                               ( Int32, Int64 )
-import           Data.String                            ( fromString )
 
 import           Database.Beam                          hiding ( Database, div_ )
-import qualified Database.PostgreSQL.Simple             as PG
-import qualified Database.PostgreSQL.Simple.FromRow     as PG
 
 import           Effectful
 
-import           Haskbike.Database.Operations.Utils     ( buildStatusVariationWhere )
+import           Haskbike.Database.Expressions          ( integrateColumns )
 import           Haskbike.Database.StatusVariationQuery
-import           Haskbike.Effects.Database              ( Database, withDbConnection )
+import           Haskbike.Effects.Database              ( Database, withPostgres )
 
 
 -- * Types and functions used to calculate availability integrals.
@@ -80,122 +76,41 @@ instance ToJSON StatusIntegral where
            , "trailer_available_seconds"         .= intStatusSecTrailerAvailable        integral
            ]
 
--- | Internal row decoder for 'queryIntegratedStatus'.
-newtype IntegratedStatusRow = IntegratedStatusRow
-  { unIntegratedStatusRow :: (StatusVariationQuery -> StatusIntegral) }
-
-instance PG.FromRow IntegratedStatusRow where
-  fromRow = do
-    sId :: Int32    <- PG.field
-    chg :: Bool     <- PG.field
-    cap :: Int32    <- PG.field
-    tot :: Int64    <- PG.field
-    ba  :: Int64    <- PG.field
-    bd  :: Int64    <- PG.field
-    da  :: Int64    <- PG.field
-    dd  :: Int64    <- PG.field
-    b   :: Int64    <- PG.field
-    i   :: Int64    <- PG.field
-    e   :: Int64    <- PG.field
-    eg  :: Int64    <- PG.field
-    ch  :: Int64    <- PG.field
-    co  :: Int64    <- PG.field
-    a   :: Int64    <- PG.field
-    m   :: Int64    <- PG.field
-    mb  :: Int64    <- PG.field
-    mc  :: Int64    <- PG.field
-    tr  :: Int64    <- PG.field
-    pure $ IntegratedStatusRow $ \variation ->
-      StatusIntegral { intStatusVariation                    = variation
-                     , intStatusStationId                    = fromIntegral sId
-                     , intStatusCharging                     = chg
-                     , intStatusCapacity                     = fromIntegral cap
-                     , intStatusTotalSeconds                 = fromIntegral tot
-                     , intStatusSecBikesAvailable            = fromIntegral ba
-                     , intStatusSecBikesDisabled             = fromIntegral bd
-                     , intStatusSecDocksAvailable            = fromIntegral da
-                     , intStatusSecDocksDisabled             = fromIntegral dd
-                     , intStatusSecBoostAvailable            = fromIntegral b
-                     , intStatusSecIconicAvailable           = fromIntegral i
-                     , intStatusSecEfitAvailable             = fromIntegral e
-                     , intStatusSecEfitG5Available           = fromIntegral eg
-                     , intStatusSecChloeAvailable            = fromIntegral ch
-                     , intStatusSecCosmoAvailable            = fromIntegral co
-                     , intStatusSecAstroAvailable            = fromIntegral a
-                     , intStatusSecMetroAvailable            = fromIntegral m
-                     , intStatusSecMetroBaseAvailable        = fromIntegral mb
-                     , intStatusSecMetroConnectedAvailable   = fromIntegral mc
-                     , intStatusSecTrailerAvailable          = fromIntegral tr
-                     }
-
--- | Query time-weighted availability integrals per station using a single-pass CTE
--- that computes @dt@ once per row and joins active @station_information@ rows via
--- the partial @WHERE active = true@ index.
+-- | Query time-weighted availability integrals per station using a single-pass Beam CTE
+-- ('integrateColumns') that computes @dt@ once per row and joins active
+-- @station_information@ rows via the partial @WHERE active = true@ index.
 queryIntegratedStatus :: Database :> es => StatusVariationQuery -> Eff es [StatusIntegral]
 queryIntegratedStatus variation = do
-  let (whereClause, whereParams) = buildStatusVariationWhere "s" variation
-      sql = fromString $
-        "WITH lagged AS ( \
-        \  SELECT \
-        \    s.info_station_id, \
-        \    CAST(EXTRACT(EPOCH FROM (s.last_reported - LAG(s.last_reported, 1, s.last_reported) OVER w)) AS int4) AS dt, \
-        \    s.num_bikes_available, \
-        \    s.num_bikes_disabled, \
-        \    s.num_docks_available, \
-        \    s.num_docks_disabled, \
-        \    s.vehicle_types_available_boost, \
-        \    s.vehicle_types_available_iconic, \
-        \    s.vehicle_types_available_efit, \
-        \    s.vehicle_types_available_efit_g5, \
-        \    s.vehicle_types_available_chloe, \
-        \    s.vehicle_types_available_cosmo, \
-        \    s.vehicle_types_available_astro, \
-        \    s.vehicle_types_available_metro, \
-        \    s.vehicle_types_available_metro_base, \
-        \    s.vehicle_types_available_metro_connected, \
-        \    s.vehicle_types_available_trailer \
-        \  FROM station_status s \
-        \  WHERE " <> whereClause <> " \
-        \  WINDOW w AS (PARTITION BY s.info_station_id ORDER BY s.last_reported ASC, s.info_reported ASC) \
-        \), \
-        \agg AS ( \
-        \  SELECT \
-        \    info_station_id, \
-        \    COALESCE(SUM(dt), 0)::int8 AS total_seconds, \
-        \    COALESCE(SUM(num_bikes_available::int8 * dt), 0)::int8 AS sec_ba, \
-        \    COALESCE(SUM(num_bikes_disabled::int8  * dt), 0)::int8 AS sec_bd, \
-        \    COALESCE(SUM(num_docks_available::int8 * dt), 0)::int8 AS sec_da, \
-        \    COALESCE(SUM(num_docks_disabled::int8  * dt), 0)::int8 AS sec_dd, \
-        \    COALESCE(SUM(vehicle_types_available_boost::int8           * dt), 0)::int8 AS sec_b, \
-        \    COALESCE(SUM(vehicle_types_available_iconic::int8          * dt), 0)::int8 AS sec_i, \
-        \    COALESCE(SUM(vehicle_types_available_efit::int8            * dt), 0)::int8 AS sec_e, \
-        \    COALESCE(SUM(vehicle_types_available_efit_g5::int8         * dt), 0)::int8 AS sec_eg, \
-        \    COALESCE(SUM(vehicle_types_available_chloe::int8           * dt), 0)::int8 AS sec_ch, \
-        \    COALESCE(SUM(vehicle_types_available_cosmo::int8           * dt), 0)::int8 AS sec_co, \
-        \    COALESCE(SUM(vehicle_types_available_astro::int8           * dt), 0)::int8 AS sec_a, \
-        \    COALESCE(SUM(vehicle_types_available_metro::int8           * dt), 0)::int8 AS sec_m, \
-        \    COALESCE(SUM(vehicle_types_available_metro_base::int8      * dt), 0)::int8 AS sec_mb, \
-        \    COALESCE(SUM(vehicle_types_available_metro_connected::int8 * dt), 0)::int8 AS sec_mc, \
-        \    COALESCE(SUM(vehicle_types_available_trailer::int8         * dt), 0)::int8 AS sec_tr \
-        \  FROM lagged \
-        \  GROUP BY info_station_id \
-        \) \
-        \SELECT \
-        \  agg.info_station_id, \
-        \  si.is_charging_station, \
-        \  si.capacity, \
-        \  agg.total_seconds, \
-        \  agg.sec_ba, agg.sec_bd, agg.sec_da, agg.sec_dd, \
-        \  agg.sec_b, agg.sec_i, agg.sec_e, agg.sec_eg, \
-        \  agg.sec_ch, agg.sec_co, agg.sec_a, agg.sec_m, \
-        \  agg.sec_mb, agg.sec_mc, agg.sec_tr \
-        \FROM agg \
-        \JOIN station_information si \
-        \  ON si.station_id = agg.info_station_id \
-        \ AND si.active = true"
-  rows <- withDbConnection $ \conn ->
-    PG.query conn sql whereParams
-  pure $ map (($ variation) . unIntegratedStatusRow) rows
+  rows <- withPostgres $ runSelectReturningList $ selectWith $ integrateColumns variation
+  pure $ map toIntegral rows
+  where
+    toIntegral
+      ( sId, chg, cap, tot
+      , (ba, bd, da, dd)
+      , ((b, i, e, eg), (ch, co, a, m), (mb, mc, tr))
+      ) =
+      StatusIntegral
+        { intStatusVariation                  = variation
+        , intStatusStationId                  = fromIntegral sId
+        , intStatusCharging                   = chg
+        , intStatusCapacity                   = fromIntegral cap
+        , intStatusTotalSeconds               = fromIntegral tot
+        , intStatusSecBikesAvailable          = fromIntegral ba
+        , intStatusSecBikesDisabled           = fromIntegral bd
+        , intStatusSecDocksAvailable          = fromIntegral da
+        , intStatusSecDocksDisabled           = fromIntegral dd
+        , intStatusSecBoostAvailable          = fromIntegral b
+        , intStatusSecIconicAvailable         = fromIntegral i
+        , intStatusSecEfitAvailable           = fromIntegral e
+        , intStatusSecEfitG5Available         = fromIntegral eg
+        , intStatusSecChloeAvailable          = fromIntegral ch
+        , intStatusSecCosmoAvailable          = fromIntegral co
+        , intStatusSecAstroAvailable          = fromIntegral a
+        , intStatusSecMetroAvailable          = fromIntegral m
+        , intStatusSecMetroBaseAvailable      = fromIntegral mb
+        , intStatusSecMetroConnectedAvailable = fromIntegral mc
+        , intStatusSecTrailerAvailable        = fromIntegral tr
+        }
 
 
 -- * Types and functions used to calculate availability factors.

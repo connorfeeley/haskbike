@@ -50,7 +50,7 @@ import           Data.Int                                    ( Int32 )
 import qualified Data.IntMap.Strict                          as IntMap
 import           Data.List                                   ( partition )
 import qualified Data.Map                                    as Map
-import           Data.Maybe                                  ( catMaybes, fromMaybe, isJust, listToMaybe, mapMaybe )
+import           Data.Maybe                                  ( catMaybes, fromMaybe, isJust, mapMaybe )
 import qualified Data.Text                                   as Text
 import           Data.Time
 
@@ -75,7 +75,6 @@ import           Haskbike.Database.BikeShare
 import           Haskbike.Database.Expressions
 import           Haskbike.Database.Operations.Dockings
 import           Haskbike.Database.Operations.StatusChanges
-import           Haskbike.Database.Operations.Utils          ( StationStatusRow (..), stationStatusCols )
 import           Haskbike.Database.Tables.StationInformation
 import           Haskbike.Database.Tables.StationLookup
 import           Haskbike.Database.Tables.StationStatus
@@ -317,13 +316,10 @@ insertStationStatus apiStatus =
   withPostgresTransaction $ do
     -- Fetch only (station_id, reported) for active station_information rows instead of all 21 columns.
     let stationIds :: [Int32] = map (fromIntegral . AT._statusStationId) apiStatus
-    activeKeys :: [(Int32, UTCTime)] <- liftIOWithHandle $ \conn ->
-      PG.query conn
-        "SELECT station_id, reported \
-        \FROM station_information \
-        \WHERE active = true \
-        \  AND station_id = ANY(?::int4[])"
-        (PG.Only (PG.PGArray stationIds))
+    activeKeys :: [(Int32, UTCTime)] <- runSelectReturningList $ select $ do
+      inf <- all_ (bikeshareDb ^. bikeshareStationInformation)
+      guard_ (_infoActive inf ==. val_ True &&. _infoStationId inf `in_` map val_ stationIds)
+      pure (_infoStationId inf, _infoReported inf)
 
     let infoMap :: IntMap.IntMap (Int32, UTCTime) =
           IntMap.fromList [ (fromIntegral sid, (sid, rep)) | (sid, rep) <- activeKeys ]
@@ -515,26 +511,21 @@ queryStationIdLike stationName = do
 queryStationStatusLatest :: Database :> es
                          => Int                          -- ^ Station ID.
                          -> Eff es (Maybe StationStatus) -- ^ Latest 'StationStatus' for the given station.
-queryStationStatusLatest station_id = withDbConnection $ \conn -> do
+queryStationStatusLatest station_id = withPostgres $ do
   let sid :: Int32 = fromIntegral station_id
-  lookupRows :: [(Int32, UTCTime, UTCTime)] <-
-    PG.query conn
-      "SELECT info_station_id, info_reported, status_last_reported \
-      \FROM station_lookup \
-      \WHERE info_station_id = ?"
-      (PG.Only sid)
-  case lookupRows of
-    ((infoSid, infoRep, lastRep):_) -> do
-      let sql = fromString $
-            "SELECT " <> stationStatusCols "s" <> " \
-            \FROM station_status s \
-            \WHERE s.info_station_id = ? \
-            \  AND s.info_reported = ? \
-            \  AND s.last_reported = ? \
-            \LIMIT 1"
-      rows <- PG.query conn sql (infoSid, infoRep, lastRep)
-      pure $ unStationStatusRow <$> listToMaybe rows
-    [] -> pure Nothing
+  mLookup <- runSelectReturningOne $ select $ limit_ 1 $ do
+    sl <- all_ (bikeshareDb ^. bikeshareStationLookup)
+    guard_ ((_unInformationStationId . _unStatusStationId . _stnLookup) sl ==. val_ sid)
+    pure sl
+  case mLookup of
+    Just (StationLookup (StationStatusId (StationInformationId infoSid infoRep) lastRep)) ->
+      runSelectReturningOne $ select $ limit_ 1 $ do
+        s <- all_ (bikeshareDb ^. bikeshareStationStatus)
+        guard_ ((_unInformationStationId . _statusInfoId . _statusCommon) s ==. val_ infoSid &&.
+                (_unInformationReported  . _statusInfoId . _statusCommon) s ==. val_ infoRep &&.
+                (s ^. statusLastReported) ==. val_ lastRep)
+        pure s
+    Nothing -> pure Nothing
 
 -- | Check whether a table has at least one row (@SELECT 1 FROM ... LIMIT 1@) without scanning the table.
 queryTableNonEmpty :: (Database :> es, Beamable table, Beam.Database Postgres db)

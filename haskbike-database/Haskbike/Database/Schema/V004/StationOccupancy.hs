@@ -9,12 +9,20 @@ module Haskbike.Database.Schema.V004.StationOccupancy
      , EmptyFullRecord (..)
      , PrimaryKey (..)
      , StationOccupancy
+     , StationOccupancyBucket
+     , StationOccupancyBucketId
+     , StationOccupancyBucketT (..)
      , StationOccupancyId
      , StationOccupancyT (..)
      , createStationOccupancy
      , emptyFullFromSecs
      , extraOccupancyKeyMigrations
      , extraOccupancyMigrations
+     , occBucketEmptyThresh
+     , occBucketFilledAt
+     , occBucketFullThresh
+     , occBucketRangeEnd
+     , occBucketRangeStart
      , stnOccCalculated
      , stnOccEmptySec
      , stnOccEmptyThresh
@@ -23,6 +31,7 @@ module Haskbike.Database.Schema.V004.StationOccupancy
      , stnOccInfo
      , stnOccRangeEnd
      , stnOccRangeStart
+     , stnOccupancyBucketModification
      , stnOccupancyModification
      ) where
 
@@ -95,6 +104,61 @@ StationOccupancy _ _ _ _ (LensFor stnOccEmptyThresh) _ _ _ = tableLenses
 StationOccupancy _ _ _ _ _ (LensFor stnOccFullThresh)  _ _ = tableLenses
 StationOccupancy _ _ _ _ _ _ (LensFor stnOccEmptySec)    _ = tableLenses
 StationOccupancy _ _ _ _ _ _ _ (LensFor stnOccFullSec)     = tableLenses
+
+
+-- | Table tracking completed all-stations occupancy cache buckets so single-station
+-- fills never poison subsequent all-stations cache lookups.
+data StationOccupancyBucketT f where
+  StationOccupancyBucket :: { _occBucketRangeStart  :: C f UTCTime
+                            , _occBucketRangeEnd    :: C f UTCTime
+                            , _occBucketEmptyThresh :: C f Int32
+                            , _occBucketFullThresh  :: C f Int32
+                            , _occBucketFilledAt    :: C f UTCTime
+                            } -> StationOccupancyBucketT f
+  deriving (Generic, Beamable)
+
+type StationOccupancyBucket   = StationOccupancyBucketT Identity
+type StationOccupancyBucketId = PrimaryKey StationOccupancyBucketT Identity
+deriving instance Show StationOccupancyBucketId
+deriving instance Show StationOccupancyBucket
+deriving instance Eq StationOccupancyBucketId
+deriving instance Eq StationOccupancyBucket
+
+instance Table StationOccupancyBucketT where
+  data PrimaryKey StationOccupancyBucketT f =
+    StationOccupancyBucketId { _unOccBucketRangeStart  :: C f UTCTime
+                             , _unOccBucketRangeEnd    :: C f UTCTime
+                             , _unOccBucketEmptyThresh :: C f Int32
+                             , _unOccBucketFullThresh  :: C f Int32
+                             }
+    deriving (Generic, Beamable)
+  primaryKey = StationOccupancyBucketId <$> _occBucketRangeStart
+                                        <*> _occBucketRangeEnd
+                                        <*> _occBucketEmptyThresh
+                                        <*> _occBucketFullThresh
+
+-- * 'StationOccupancyBucket' Lenses
+occBucketRangeStart  :: Lens' (StationOccupancyBucketT f) (C f UTCTime)
+occBucketRangeEnd    :: Lens' (StationOccupancyBucketT f) (C f UTCTime)
+occBucketEmptyThresh :: Lens' (StationOccupancyBucketT f) (C f Int32)
+occBucketFullThresh  :: Lens' (StationOccupancyBucketT f) (C f Int32)
+occBucketFilledAt    :: Lens' (StationOccupancyBucketT f) (C f UTCTime)
+StationOccupancyBucket (LensFor occBucketRangeStart)  _ _ _ _ = tableLenses
+StationOccupancyBucket _ (LensFor occBucketRangeEnd)    _ _ _ = tableLenses
+StationOccupancyBucket _ _ (LensFor occBucketEmptyThresh) _ _ = tableLenses
+StationOccupancyBucket _ _ _ (LensFor occBucketFullThresh)  _ = tableLenses
+StationOccupancyBucket _ _ _ _ (LensFor occBucketFilledAt)    = tableLenses
+
+-- | Table modifications for 'StationOccupancyBucketT' table.
+stnOccupancyBucketModification :: EntityModification (DatabaseEntity be db) be (TableEntity StationOccupancyBucketT)
+stnOccupancyBucketModification =
+  setEntityName "station_occupancy_buckets" <> modifyTableFields tableModification
+  { _occBucketRangeStart  = "range_start"
+  , _occBucketRangeEnd    = "range_end"
+  , _occBucketEmptyThresh = "empty_thresh"
+  , _occBucketFullThresh  = "full_thresh"
+  , _occBucketFilledAt    = "filled_at"
+  }
 
 
 -- * Table modifications and migrations.

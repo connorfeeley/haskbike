@@ -42,9 +42,10 @@ import           Haskbike.Database.BikeShare                   ( bikeshareDb, bi
                                                                  bikeshareStationStatusChanges, migrateDB )
 import           Haskbike.Database.EndpointQueried             ( EndpointQueried (..) )
 import           Haskbike.Database.EventCounts
-import           Haskbike.Database.Expressions                 ( StationStatusVisRow (..), infoByIdQ,
-                                                                 queryChargingInfrastructure, queryStationBefore,
-                                                                 statusBetween, statusBetweenVisDedup )
+import           Haskbike.Database.Expressions                 ( StationStatusVisRow, StationStatusVisRowT (..),
+                                                                 infoByIdQ, queryChargingInfrastructure,
+                                                                 queryStationBefore, statusBetween,
+                                                                 statusBetweenVisDedup )
 import           Haskbike.Database.Operations
 import           Haskbike.Database.Operations.Factors
 import           Haskbike.Database.Operations.QueryHistory     ( queryHistory, queryHistoryBetween )
