@@ -100,10 +100,15 @@ import           Text.Pretty.Simple.Extras
 winVal_ :: QExpr be s a -> QWindowExpr be s a
 winVal_ (QExpr e) = QExpr e
 
--- | Difference between two epochs.
+-- | Difference between two timestamps in whole seconds:
+-- @CAST(EXTRACT(EPOCH FROM (a - b)) AS INT)@.
+--
+-- Subtracts the two timestamps first so PostgreSQL performs a single int64
+-- timestamp difference and a single @EXTRACT(EPOCH)@ instead of two
+-- @numeric@-returning @EXTRACT(EPOCH)@ calls per row.
 timeDelta :: (HasSqlTime t, Integral b)
           => QGenExpr ctx Postgres s t -> QGenExpr ctx Postgres s t -> QGenExpr ctx Postgres s b
-timeDelta a b = cast_ (extract_ Pg.epoch_ a - extract_ Pg.epoch_ b) int
+timeDelta = customExpr_ (\a b -> "CAST(EXTRACT(EPOCH FROM (" <> a <> " - " <> b <> ")) AS INT)")
 
 
 -- | Expression to query the all statuses for the system between two times.
@@ -650,7 +655,7 @@ integrateColumns variation = do
       let dt64 = cast_ dt bigint
           wsum x = sumInt64_ (cast_ x bigint * dt64)
       in ( group_ stationId
-         , sumInt64_ dt64
+         , cast_ (fromMaybe_ (val_ (0 :: Int32)) (sum_ dt)) bigint
          , ( wsum ba
            , wsum bd
            , wsum da
