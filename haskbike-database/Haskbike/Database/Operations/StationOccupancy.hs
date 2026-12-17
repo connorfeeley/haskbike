@@ -14,26 +14,30 @@ import           Control.Lens                                hiding ( reuse, (<.
 import           Control.Monad
 
 import           Data.Int                                    ( Int32 )
+import           Data.String                                 ( fromString )
 import qualified Data.Text                                   as T
 import           Data.Time
 import           Data.Time.Extras                            ( ceilingUtcToBucket, floorUtcToBucket )
 
 import           Database.Beam                               hiding ( Database )
-import           Database.Beam.Backend.SQL.BeamExtensions    ( MonadBeamInsertReturning, conflictingFields,
-                                                               runInsertReturningList )
+import           Database.Beam.Backend.SQL.BeamExtensions    ( MonadBeamInsertReturning )
 import           Database.Beam.Postgres                      ( Postgres )
 import qualified Database.Beam.Postgres                      as Pg
 import qualified Database.Beam.Postgres.Full                 as Pg
+import qualified Database.PostgreSQL.Simple                  as PG
+import qualified Database.PostgreSQL.Simple.ToField          as PG
+import           Database.PostgreSQL.Simple.Transaction      ( withTransaction )
 
 import           Effectful
 
 import           Haskbike.Database.BikeShare
 import           Haskbike.Database.Expressions
-import           Haskbike.Database.Operations.Utils
+import           Haskbike.Database.Operations.Utils          ( StationInfoOccRow (..), infoStationIdCond, stationIdCond,
+                                                               stationInformationCols, stationOccupancyCols )
 import           Haskbike.Database.Tables.StationInformation
 import           Haskbike.Database.Tables.StationOccupancy
 import           Haskbike.Database.Tables.StationStatus
-import           Haskbike.Effects.Database                   ( Database, withPostgres, withPostgresTransaction )
+import           Haskbike.Effects.Database                   ( Database, withDbConnection )
 import           Haskbike.Effects.Log                        ( Log, logDebug )
 
 -- | PostgreSQL GREATEST and LEAST.
@@ -61,9 +65,10 @@ stationOccupancyThreshE emptyThresh fullThresh stationId startTime endTime = do
                                         , as_ @Int32 countAll_
                                         )
                                ) $
+                    filter_ (stationIdCond stationId) $
                     filter_ (\row -> between_ (row ^. statusLastReported) (val_ startTime) (val_ endTime)) $
                     all_ (bikeshareDb ^. bikeshareStationStatus)
-  let infoStations = Pg.pgNubBy_ (\inf -> cast_ (_infoStationId inf) (int :: DataType Postgres Int32)) $
+  let infoStations = Pg.pgNubBy_ _infoStationId $
                      orderBy_ (\inf -> (asc_ (_infoStationId inf), desc_ (_infoReported inf))) $
                      filter_ (\inf -> _infoReported inf <=. val_ endTime) $
                      filter_ (infoStationIdCond stationId) $
@@ -236,29 +241,197 @@ lookupStationOccupancy emptyThresh fullThresh stationId startT endT = do
   pure (info, occupancy)
 
 
+-- | Read-only cache lookup for 'station_occupancy'.
+--
+-- For @stationId = Nothing@ (all-stations queries), requires a matching row in
+-- @station_occupancy_buckets@ so a prior single-station fill can never poison an
+-- all-stations lookup with partial results.
+lookupStationOccupancyPg :: PG.Connection
+                         -> Int32 -> Int32 -> Maybe Int32 -> UTCTime -> UTCTime
+                         -> IO [(StationInformation, StationOccupancy)]
+lookupStationOccupancyPg conn emptyThresh fullThresh (Just sid) startT endT = do
+  let sql = fromString $
+        "SELECT " <> stationInformationCols "si" <> ", " <> stationOccupancyCols "occ" <> " \
+        \FROM station_occupancy occ \
+        \JOIN station_information si \
+        \  ON si.station_id = occ.station_id \
+        \ AND si.reported   = occ.reported \
+        \WHERE occ.range_start  = ? \
+        \  AND occ.range_end    = ? \
+        \  AND occ.empty_thresh = ? \
+        \  AND occ.full_thresh  = ? \
+        \  AND occ.station_id   = ?"
+  map unStationInfoOccRow <$> PG.query conn sql (startT, endT, emptyThresh, fullThresh, sid)
+lookupStationOccupancyPg conn emptyThresh fullThresh Nothing startT endT = do
+  let sql = fromString $
+        "SELECT " <> stationInformationCols "si" <> ", " <> stationOccupancyCols "occ" <> " \
+        \FROM station_occupancy_buckets b \
+        \JOIN station_occupancy occ \
+        \  ON occ.range_start  = b.range_start \
+        \ AND occ.range_end    = b.range_end \
+        \ AND occ.empty_thresh = b.empty_thresh \
+        \ AND occ.full_thresh  = b.full_thresh \
+        \JOIN station_information si \
+        \  ON si.station_id = occ.station_id \
+        \ AND si.reported   = occ.reported \
+        \WHERE b.range_start  = ? \
+        \  AND b.range_end    = ? \
+        \  AND b.empty_thresh = ? \
+        \  AND b.full_thresh  = ?"
+  map unStationInfoOccRow <$> PG.query conn sql (startT, endT, emptyThresh, fullThresh)
+
+-- | Single-pass occupancy calculation, upsert into @station_occupancy@, and direct
+-- join-return of @(StationInformation, StationOccupancy)@ (avoiding double scans of
+-- @station_status@, full scans of @station_information@, and post-upsert re-SELECTs).
+--
+-- When @stationId = Nothing@, also marks the bucket complete in @station_occupancy_buckets@.
+fillStationOccupancyPg :: PG.Connection
+                       -> Int32 -> Int32 -> Maybe Int32 -> UTCTime -> UTCTime
+                       -> IO [(StationInformation, StationOccupancy)]
+fillStationOccupancyPg conn emptyThresh fullThresh mStationId startT endT = do
+  let scanStart = addUTCTime (-12 * 60 * 60) startT
+      scanEnd   = addUTCTime (  1 * 60 * 60) endT
+      (sidFilterSql, sidParams) = case mStationId of
+        Just sid -> (" AND s.info_station_id = ?", [PG.toField sid])
+        Nothing  -> ("", [])
+      sql = fromString $
+        "WITH windowed AS ( \
+        \  SELECT \
+        \    s.info_station_id, \
+        \    s.last_reported, \
+        \    s.num_bikes_available, \
+        \    s.num_docks_available, \
+        \    LEAD(s.last_reported, 1, ?) OVER (PARTITION BY s.info_station_id ORDER BY s.last_reported ASC, s.info_reported ASC) AS next_reported \
+        \  FROM station_status s \
+        \  WHERE s.last_reported BETWEEN ? AND ?" <> sidFilterSql <> " \
+        \), \
+        \agg AS ( \
+        \  SELECT \
+        \    info_station_id, \
+        \    CASE \
+        \      WHEN BOOL_OR((num_bikes_available <= ? OR num_docks_available <= ?) AND last_reported < ? AND next_reported >= ?) \
+        \      THEN COALESCE( \
+        \        SUM( \
+        \          CASE WHEN num_bikes_available = ? \
+        \               THEN CAST(EXTRACT(EPOCH FROM (LEAST(next_reported, ?) - GREATEST(last_reported, ?))) AS int4) \
+        \               ELSE 0 \
+        \          END \
+        \        ) FILTER (WHERE GREATEST(last_reported, ?) < LEAST(next_reported, ?)), \
+        \        0 \
+        \      )::int4 \
+        \      ELSE NULL \
+        \    END AS empty_sec, \
+        \    CASE \
+        \      WHEN BOOL_OR((num_bikes_available <= ? OR num_docks_available <= ?) AND last_reported < ? AND next_reported >= ?) \
+        \      THEN COALESCE( \
+        \        SUM( \
+        \          CASE WHEN num_docks_available = ? \
+        \               THEN CAST(EXTRACT(EPOCH FROM (LEAST(next_reported, ?) - GREATEST(last_reported, ?))) AS int4) \
+        \               ELSE 0 \
+        \          END \
+        \        ) FILTER (WHERE GREATEST(last_reported, ?) < LEAST(next_reported, ?)), \
+        \        0 \
+        \      )::int4 \
+        \      ELSE NULL \
+        \    END AS full_sec \
+        \  FROM windowed \
+        \  GROUP BY info_station_id \
+        \  HAVING BOOL_OR(last_reported BETWEEN ? AND ?) \
+        \), \
+        \upserted AS ( \
+        \  INSERT INTO station_occupancy (station_id, reported, range_start, range_end, empty_thresh, full_thresh, empty_sec, full_sec) \
+        \  SELECT \
+        \    si.station_id, \
+        \    si.reported, \
+        \    ?, \
+        \    ?, \
+        \    ?, \
+        \    ?, \
+        \    agg.empty_sec, \
+        \    agg.full_sec \
+        \  FROM agg \
+        \  CROSS JOIN LATERAL ( \
+        \    SELECT info.station_id, info.reported \
+        \    FROM station_information info \
+        \    WHERE info.station_id = agg.info_station_id \
+        \      AND info.reported <= ? \
+        \    ORDER BY info.reported DESC, info.id DESC \
+        \    LIMIT 1 \
+        \  ) si \
+        \  ON CONFLICT ON CONSTRAINT uniq_station_occupancy \
+        \  DO UPDATE SET \
+        \    calculated = EXCLUDED.calculated, \
+        \    empty_sec  = EXCLUDED.empty_sec, \
+        \    full_sec   = EXCLUDED.full_sec \
+        \  RETURNING " <> stationOccupancyCols "" <> " \
+        \) \
+        \SELECT " <> stationInformationCols "si" <> ", " <> stationOccupancyCols "u" <> " \
+        \FROM upserted u \
+        \JOIN station_information si \
+        \  ON si.station_id = u.station_id \
+        \ AND si.reported   = u.reported"
+      params :: [PG.Action]
+      params =
+        [ PG.toField endT
+        , PG.toField scanStart
+        , PG.toField scanEnd
+        ] <> sidParams <>
+        -- empty_sec CASE
+        [ PG.toField emptyThresh, PG.toField fullThresh, PG.toField endT, PG.toField startT
+        , PG.toField emptyThresh, PG.toField endT, PG.toField startT
+        , PG.toField startT, PG.toField endT
+        -- full_sec CASE
+        , PG.toField emptyThresh, PG.toField fullThresh, PG.toField endT, PG.toField startT
+        , PG.toField fullThresh, PG.toField endT, PG.toField startT
+        , PG.toField startT, PG.toField endT
+        -- HAVING
+        , PG.toField startT, PG.toField endT
+        -- INSERT constants + LATERAL bound
+        , PG.toField startT, PG.toField endT, PG.toField emptyThresh, PG.toField fullThresh
+        , PG.toField endT
+        ]
+  rows <- map unStationInfoOccRow <$> PG.query conn sql params
+  case mStationId of
+    Nothing ->
+      void $ PG.execute conn
+        "INSERT INTO station_occupancy_buckets (range_start, range_end, empty_thresh, full_thresh) \
+        \VALUES (?, ?, ?, ?) \
+        \ON CONFLICT (range_start, range_end, empty_thresh, full_thresh) \
+        \DO UPDATE SET filled_at = NOW()"
+        (startT, endT, emptyThresh, fullThresh)
+    Just _ -> pure ()
+  pure rows
+
 -- | Query the station occupancy, either returning cached data or caching it
 -- and returning the result.
 --
 -- The lookup is done OUTSIDE the cache-fill transaction so concurrent
 -- callers see each other's committed fills and don't all redo the
--- expensive 'stationOccupancyThreshE' work. Logs each call as
+-- expensive calculation. Single-station fills never mark a bucket complete in
+-- @station_occupancy_buckets@, preventing partial cache poisoning on subsequent
+-- all-stations lookups. Logs each call as
 -- @[occupancy-cache] HIT|MISS station=... start=... end=... rows=N@
 -- at Debug severity (visible with @just serve --log-database@).
 queryStationOccupancy :: (Database :> es, Log :> es, Integral a, Show a)
                       => Int32 -> Int32 -> Maybe a -> UTCTime -> UTCTime
                       -> Eff es [(StationInformation, StationOccupancy)]
 queryStationOccupancy emptyThresh fullThresh stationId startT endT = do
-  let tag = T.pack $ "station=" <> show stationId
+  let mSid :: Maybe Int32 = fromIntegral <$> stationId
+      tag = T.pack $ "station=" <> show stationId
                   <> " start=" <> show startT
                   <> " end="   <> show endT
   -- Read-only lookup; no transaction.
-  cached <- withPostgres $ runSelectReturningList . select $
-              lookupStationOccupancy emptyThresh fullThresh stationId startT endT
+  cached <- withDbConnection $ \conn ->
+              lookupStationOccupancyPg conn emptyThresh fullThresh mSid startT endT
   case cached of
     [] -> do
       logDebug $ "[occupancy-cache] MISS " <> tag
-      result <- withPostgresTransaction $
-                  queryStationOccupancyE emptyThresh fullThresh stationId startT endT
+      result <- withDbConnection $ \conn -> withTransaction conn $ do
+        -- Re-check inside transaction in case another caller filled while we waited.
+        cached' <- lookupStationOccupancyPg conn emptyThresh fullThresh mSid startT endT
+        case cached' of
+          [] -> fillStationOccupancyPg conn emptyThresh fullThresh mSid startT endT
+          xs -> pure xs
       logDebug $ "[occupancy-cache] FILLED " <> tag <> " rows=" <> T.pack (show (length result))
       pure result
     xs -> do
@@ -292,35 +465,31 @@ queryStationOccupancyBucketed emptyThresh fullThresh stationId startT endT =
     (floorUtcToBucket   occupancyCacheBucket startT)
     (ceilingUtcToBucket occupancyCacheBucket endT)
 
--- | Pre-populate the @station_occupancy@ cache for every station whose
--- @info_active@ is currently true, for the bucket-aligned range
--- @[floor(end - span), ceiling(end)]@. Idempotent: the underlying
--- @INSERT ... ON CONFLICT@ updates the row in place.
+-- | Pre-populate the @station_occupancy@ cache for every station for the
+-- bucket-aligned range @[floor(end - span), ceiling(end)]@ and mark the bucket
+-- complete in @station_occupancy_buckets@. Idempotent: the underlying
+-- @INSERT ... ON CONFLICT@ updates the rows in place.
 --
 -- Intended for periodic invocation (cron / systemd timer) so the request
--- path always hits the cache. The expensive 'stationOccupancyThreshE' CTE
--- runs once per bucket here, off the request path.
+-- path always hits the cache.
 warmStationOccupancyAllStations :: Database :> es
                                 => Int32 -> Int32 -> UTCTime -> NominalDiffTime
                                 -> Eff es ()
 warmStationOccupancyAllStations emptyThresh fullThresh anchorEnd spanSec = do
   let endBucket   = ceilingUtcToBucket occupancyCacheBucket anchorEnd
       startBucket = floorUtcToBucket   occupancyCacheBucket (addUTCTime (negate spanSec) anchorEnd)
-  withPostgresTransaction $
-    runInsert $
-      cacheStationOccupancy emptyThresh fullThresh
-        (Nothing :: Maybe Int32)
-        startBucket endBucket
+  withDbConnection $ \conn -> withTransaction conn $
+    void $ fillStationOccupancyPg conn emptyThresh fullThresh Nothing startBucket endBucket
 
 queryStationOccupancyE :: (Integral a, MonadBeamInsertReturning Postgres m)
                       => Int32 -> Int32 -> Maybe a -> UTCTime -> UTCTime
                       -> m [(StationInformation, StationOccupancy)]
 queryStationOccupancyE emptyThresh fullThresh stationId startT endT = do
-  occLookup <- runSelectReturningList . select $ lookupStationOccupancy 0 0 stationId startT endT
+  occLookup <- runSelectReturningList . select $ lookupStationOccupancy emptyThresh fullThresh stationId startT endT
   case occLookup of
     -- No cached data found: calculate, store, and return it.
     [] -> do
-      void $ runInsertReturningList $ cacheStationOccupancy emptyThresh fullThresh stationId startT endT
+      runInsert $ cacheStationOccupancy emptyThresh fullThresh stationId startT endT
       runSelectReturningList . select $ lookupStationOccupancy emptyThresh fullThresh stationId startT endT
 
     -- Cached data found: return it.

@@ -229,10 +229,10 @@ createSystemInformationCount =
   , _sysInfCntEbikeCount      = field "ebike_count"                    int notNull
   }
 
--- | Index supporting the @reported BETWEEN ?@ predicate in
--- @queryLatestSystemInfoBetweenE@. Without it, a bounded query still
--- seq-scans the whole table to find rows in the requested range.
+-- | Indexes supporting the @reported BETWEEN ?@ predicate in
+-- @queryLatestSystemInfoBetweenE@ (including a covering index for index-only scans).
 extraSystemInformationCountIndexMigrations :: IsString a => [a]
 extraSystemInformationCountIndexMigrations =
   [ "CREATE INDEX IF NOT EXISTS system_information_count_reported_idx ON public.system_information_count (reported)"
+  , "CREATE INDEX IF NOT EXISTS system_information_count_reported_cov_idx ON public.system_information_count (reported) INCLUDE (id, station_count, mechanical_count, ebike_count)"
   ]

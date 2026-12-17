@@ -27,6 +27,7 @@ import qualified Haskbike.Database.Schema.V001.SystemInformation  as V001
 import qualified Haskbike.Database.Schema.V004.StationOccupancy   as V004
 import qualified Haskbike.Database.Schema.V006.BikeShare          as V006
 import qualified Haskbike.Database.Schema.V006.Migrations         as V006
+import qualified Haskbike.Database.Schema.V006.QueryLogs          as V006
 import qualified Haskbike.Database.Schema.V007.BikeShare          as V007
 import qualified Haskbike.Database.Schema.V007.StationLookup      as V007
 import qualified Haskbike.Database.Schema.V007.StationStatus      as V007
@@ -69,6 +70,7 @@ migrateDB = do
     forM_ V001.extraVehicleTypeColumnMigrations           $ \mig -> execute_ conn mig
     forM_ V001.extraInfoIndexMigrations                   $ \mig -> execute_ conn mig
     forM_ V001.extraSystemInformationCountIndexMigrations $ \mig -> execute_ conn mig
+    forM_ V006.extraQueryLogsIndexMigrations              $ \mig -> execute_ conn mig
     forM_ V001.extraStatusMigrations                      $ \mig -> execute_ conn mig
     forM_ V004.extraOccupancyMigrations                   $ \mig -> execute_ conn mig
     forM_ V004.extraOccupancyKeyMigrations                $ \mig -> execute_ conn mig

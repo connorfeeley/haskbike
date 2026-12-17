@@ -21,7 +21,7 @@ import           Haskbike.API.ResponseWrapper
 import           Haskbike.CLI.Options              ( PollOptions (..), PopulateStatusChangesOpt (..) )
 import           Haskbike.Database.BikeShare       ( bikeshareStationStatusChanges )
 import           Haskbike.Database.EndpointQueried
-import           Haskbike.Database.Operations      ( populateChangedStationStatusTable, queryRowCount )
+import           Haskbike.Database.Operations      ( populateChangedStationStatusTable, queryTableNonEmpty )
 import           Haskbike.Effects.Database         ( Database, withPostgres )
 import           Haskbike.Effects.GbfsClient       ( GbfsClient )
 import           Haskbike.Effects.Log              ( Log, logError, logInfo, logWarning )
@@ -29,8 +29,6 @@ import           Haskbike.Effects.Log              ( Log, logError, logInfo, log
 import           Prelude                           hiding ( log )
 
 import           Servant.Client                    ( ClientM )
-
-import           TextShow                          ( showt )
 
 import           UnliftIO                          ( catch, newTBQueueIO, newTVarIO )
 
@@ -93,17 +91,11 @@ populateStatusChanges :: (Database :> es, Log :> es)
 populateStatusChanges AlwaysPopulate = doPopulateStatusChanges
 populateStatusChanges NeverPopulate  = pure 0
 populateStatusChanges AutoPopulate   = do
-  logInfo "Querying number of station status changes rows"
-  -- If the table is empty, populate it.
-  numRows >>= \case
-    0     -> logInfo (logRowsMessage    0) >> doPopulateStatusChanges
-    rows  -> logInfo (logRowsMessage rows) >> pure rows
-  where
-    numRows = queryRowCount bikeshareStationStatusChanges
-
-    logRowsMessage :: Int -> T.Text
-    logRowsMessage 0    = "Station status changes table is empty."
-    logRowsMessage rows = "Station status changes table has " <> showt rows <> " rows; not populating table."
+  logInfo "Checking whether station status changes table is populated"
+  -- If the table is empty, populate it (uses EXISTS / LIMIT 1 instead of COUNT(*)).
+  queryTableNonEmpty bikeshareStationStatusChanges >>= \case
+    False -> logInfo "Station status changes table is empty." >> doPopulateStatusChanges
+    True  -> logInfo "Station status changes table is already populated; not populating table." >> pure 1
 
 doPopulateStatusChanges :: (Database :> es, Log :> es)
                         => Eff es Int

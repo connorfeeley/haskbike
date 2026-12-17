@@ -238,6 +238,7 @@ instance (BeamBackend be, FromBackendRow be T.Text) => FromBackendRow be BeamRen
     val <- fromBackendRow
     case TL.fromStrict val of
       "KEY"         -> pure $ BeamRentalMethod AT.Key
+      "TRANSITCARD" -> pure $ BeamRentalMethod AT.TransitCard
       "TRANATTCARD" -> pure $ BeamRentalMethod AT.TransitCard
       "CREDITCARD"  -> pure $ BeamRentalMethod AT.CreditCard
       "PHONE"       -> pure $ BeamRentalMethod AT.Phone
@@ -247,15 +248,16 @@ instance (HasSqlValueSyntax be String, Show BeamRentalMethod) => HasSqlValueSynt
   sqlValueSyntax = sqlValueSyntax . show
 
 instance FromField BeamRentalMethod where
-   fromField f mdata = do
-     if typeOid f /= typoid text -- TODO: any way to determine this automatically?
-        then returnError Incompatible f ""
-        else case B.unpack `fmap` mdata of
-          Nothing  -> returnError UnexpectedNull f ""
-          Just dat ->
-             case [ x | (x,t) <- reads dat, ("","") <- lex t ] of
-               [x] -> return x
-               _   -> returnError ConversionFailed f dat
+  fromField f mdata
+    | typeOid f /= typoid text = returnError Incompatible f ""
+    | otherwise = case mdata of
+        Nothing  -> returnError UnexpectedNull f ""
+        Just dat -> case dat of
+          "KEY"         -> pure $ BeamRentalMethod AT.Key
+          "TRANSITCARD" -> pure $ BeamRentalMethod AT.TransitCard
+          "CREDITCARD"  -> pure $ BeamRentalMethod AT.CreditCard
+          "PHONE"       -> pure $ BeamRentalMethod AT.Phone
+          _             -> returnError ConversionFailed f (B.unpack dat)
 
 instance ToField BeamRentalMethod where
   toField = toField . show
@@ -295,14 +297,18 @@ instance (HasSqlValueSyntax be String, Show BeamPhysicalConfiguration) => HasSql
   sqlValueSyntax = sqlValueSyntax . show
 
 instance FromField BeamPhysicalConfiguration where
-   fromField f mdata = if typeOid f /= typoid text -- TODO: any way to determine this automatically?
-   then returnError Incompatible f ""
-   else case B.unpack `fmap` mdata of
-          Nothing  -> returnError UnexpectedNull f ""
-          Just dat ->
-             case [ x | (x,t) <- reads dat, ("","") <- lex t ] of
-               [x] -> return x
-               _   -> returnError ConversionFailed f dat
+  fromField f mdata
+    | typeOid f /= typoid text = returnError Incompatible f ""
+    | otherwise = case mdata of
+        Nothing  -> returnError UnexpectedNull f ""
+        Just dat -> case dat of
+          "ELECTRICBIKESTATION" -> pure $ BeamPhysicalConfiguration AT.ElectricBikeStation
+          "REGULAR"             -> pure $ BeamPhysicalConfiguration AT.Regular
+          "REGULARLITMAPFRAME"  -> pure $ BeamPhysicalConfiguration AT.RegularLitMapFrame
+          "SMARTLITMAPFRAME"    -> pure $ BeamPhysicalConfiguration AT.SmartLitMapFrame
+          "SMARTMAPFRAME"       -> pure $ BeamPhysicalConfiguration AT.SmartMapFrame
+          "VAULT"               -> pure $ BeamPhysicalConfiguration AT.Vault
+          _                     -> returnError ConversionFailed f (B.unpack dat)
 
 instance ToField BeamPhysicalConfiguration where
   toField = toField . show
@@ -406,9 +412,9 @@ fromBeamStationInformationToJSON (StationInformation
                         , AT.infoNearbyDistance          = nearbyDistance
                         , AT.infoBluetoothId             = fromMaybe "" bluetoothId
                         , AT.infoRideCodeSupport         = rideCodeSupport
-                        , AT.infoRentalUris              = AT.RentalURIs { AT.rentalUrisAndroid = fromMaybe "" (rentalUrisList ^? element 1)
-                                                                         , AT.rentalUrisIos     = fromMaybe "" (rentalUrisList ^? element 2)
-                                                                         , AT.rentalUrisWeb     = fromMaybe "" (rentalUrisList ^? element 3)
+                        , AT.infoRentalUris              = AT.RentalURIs { AT.rentalUrisAndroid = fromMaybe "" (rentalUrisList ^? element 0)
+                                                                         , AT.rentalUrisIos     = fromMaybe "" (rentalUrisList ^? element 1)
+                                                                         , AT.rentalUrisWeb     = fromMaybe "" (rentalUrisList ^? element 2)
                                                                          }
                         }
   where
@@ -494,4 +500,5 @@ extraInfoIndexMigrations :: IsString a => [a]
 extraInfoIndexMigrations =
   [ "CREATE INDEX IF NOT EXISTS station_information_station_id_reported_id_desc_idx ON public.station_information (station_id, reported DESC, id DESC)"
   , "DROP INDEX IF EXISTS public.station_information_station_id_id_desc_idx"
+  , "CREATE INDEX IF NOT EXISTS station_information_active_station_id_idx ON public.station_information (station_id) INCLUDE (reported, capacity, is_charging_station) WHERE active = true"
   ]
