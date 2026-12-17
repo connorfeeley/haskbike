@@ -15,7 +15,7 @@
     # Haskell package sources.
     # tmp-postgres needs a new release.
     tmp-postgres = { url = "github:jfischoff/tmp-postgres"; flake = false; };
-    beam = { url = "github:connorfeeley/beam/feat/insert-only-on-conflict"; flake = false; };
+    beam = { url = "github:connorfeeley/beam/perf/beam-optimizations"; flake = false; };
   };
   outputs = inputs@{ self, flake-parts, ... }:
     let rev = self.rev or self.dirtyRev or "dirty";
