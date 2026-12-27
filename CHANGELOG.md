@@ -260,3 +260,9 @@
   * Track Beam performance optimizations.
 * Licensing
   * Attribute the GoatCounter script under `ISC`.
+
+## 5.2.0 -- 2026-12-27
+
+* Packaging
+  * Advance the minor version for the public modules and exported functions added since 5.1.0.
+  * Include the same application changes as 5.1.1.
