@@ -243,3 +243,20 @@
   * Align database members.
 * Licensing
   * Attribute vendored Leaflet 1.9.4 assets under `BSD-2-Clause` in `.reuse/dep5`.
+
+## 5.1.1 -- 2026-12-27
+
+* Server
+  * Fix GoatCounter analytics by removing the integrity attribute from the floating CDN script and updating the vendored script and integrity hash.
+  * Add regression tests for GoatCounter asset URLs, integrity attributes, and head rendering.
+  * Add direct JSON encoding, single-flight TTL caches, request deduplication, and runtime and frontend optimizations.
+* Database
+  * Eliminate unpruned partition scans and optimize station status, occupancy, docking, factor, and query history operations.
+  * Move single-station status deduplication and time delta calculations into SQL.
+  * Enable `-O2` for `haskbike-database`.
+* Client and development
+  * Fix the mock-server poll test.
+  * Add `HASKBIKE_ENV_FILE` selection and production-host guards to development database commands.
+  * Track Beam performance optimizations.
+* Licensing
+  * Attribute the GoatCounter script under `ISC`.
