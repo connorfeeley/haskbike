@@ -25,6 +25,7 @@ import           Database.Beam.Postgres               ( Postgres )
 import           Database.Beam.Postgres.CustomTypes
 import           Database.Beam.Postgres.Syntax        ( PgValueSyntax )
 import           Database.PostgreSQL.Simple.FromField
+import           Database.PostgreSQL.Simple.ToField   ( ToField (..) )
 
 import           Servant.API
 
@@ -121,6 +122,16 @@ instance FromField EndpointQueried where
 instance HasSqlValueSyntax PgValueSyntax EndpointQueried where
   sqlValueSyntax = pgEnumValueSyntax $ \case
     VersionsEP           -> "versions"
+    VehicleTypesEP       -> "vehicle_types"
+    StationInformationEP -> "station_information"
+    StationStatusEP      -> "station_status"
+    SystemInformationEP  -> "system_information"
+    SystemRegionsEP      -> "system_regions"
+    SystemPricingPlansEP -> "system_pricing_plans"
+
+instance ToField EndpointQueried where
+  toField = toField . \case
+    VersionsEP           -> "versions" :: T.Text
     VehicleTypesEP       -> "vehicle_types"
     StationInformationEP -> "station_information"
     StationStatusEP      -> "station_status"

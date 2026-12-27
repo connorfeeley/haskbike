@@ -61,7 +61,7 @@ build-type:         Simple
 common compile-flags
     -- ghc-options: -Wall -fwrite-ide-info -fprof-auto -threaded
     -- ghc-options: -Wall -fwrite-ide-info -fprof-auto
-    ghc-options: -Wall -fwrite-ide-info -threaded
+    ghc-options: -Wall -O2 -fwrite-ide-info -threaded
     -- Link with gold on Linux.
     if os(linux)
       ghc-options:       -optl-fuse-ld=gold

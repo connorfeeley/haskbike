@@ -3,16 +3,16 @@
     "beam": {
       "flake": false,
       "locked": {
-        "lastModified": 1720642428,
-        "narHash": "sha256-aDXzNn6N3UgqMgB9G4R9fc0QpArEXni0CHCqJT3J2Xo=",
+        "lastModified": 1797516000,
+        "narHash": "sha256-/UoVnZtder/2YtyxT/hBb527ftpV9a0YGeKueGrQS14=",
         "owner": "connorfeeley",
         "repo": "beam",
-        "rev": "39e387fcda42e89b5da5b8b1928f13b475d7ac34",
+        "rev": "6716620d05c85b5429463710dc1d64f955626718",
         "type": "github"
       },
       "original": {
         "owner": "connorfeeley",
-        "ref": "feat/insert-only-on-conflict",
+        "ref": "perf/beam-optimizations",
         "repo": "beam",
         "type": "github"
       }

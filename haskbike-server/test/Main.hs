@@ -6,11 +6,17 @@ module Main
 
 import           Test.Tasty
 
+import qualified TestExternalAssets
+
+import qualified TestOptimizations
+
 import qualified TestStationMap
 
 
 main :: IO ()
 main = defaultMain $
   testGroup "haskbike-server tests"
-    [ TestStationMap.tests
+    [ TestExternalAssets.tests
+    , TestStationMap.tests
+    , TestOptimizations.tests
     ]

@@ -1,16 +1,19 @@
--- |
+-- | Shared Beam filter predicates and query utilities.
 
 module Haskbike.Database.Operations.Utils
      ( infoStationIdCond
      , infoStationIdCond'
+     , latestThresholdTime
      , stationIdCond
      , stationIdCond'
      ) where
 
 import           Data.Int                                    ( Int32 )
+import           Data.Time                                   ( UTCTime )
 
 import           Database.Beam
 
+import           Haskbike.Database.StatusVariationQuery
 import           Haskbike.Database.Tables.StationInformation
 import           Haskbike.Database.Tables.StationStatus
 
@@ -63,3 +66,11 @@ infoStationIdCond' :: ( HaskellLiteralForQExpr (expr SqlBool) ~ Bool
                    => Maybe a -> StationInformationT f -> expr SqlBool
 infoStationIdCond' (Just stationId') row = _infoStationId row ==?. val_ (fromIntegral stationId')
 infoStationIdCond' Nothing           _   = val_ True
+
+
+-- | Return the tightest (minimum) 'LatestTime' threshold in a 'StatusVariationQuery', if any.
+latestThresholdTime :: StatusVariationQuery -> Maybe UTCTime
+latestThresholdTime (StatusVariationQuery _ thresholds) =
+  case [ t | LatestTime t <- thresholds ] of
+    [] -> Nothing
+    ts -> Just (minimum ts)

@@ -17,6 +17,7 @@ module Haskbike.Database.Schema.V006.QueryLogs
      , QueryLogId
      , QueryLogT (..)
      , QueryResult (..)
+     , extraQueryLogsIndexMigrations
      , migrateQueriesAddReplayedAt
      , queryLogEndpoint
      , queryLogErrJson
@@ -32,6 +33,7 @@ import           Control.Lens
 
 import           Data.Aeson
 import           Data.Int
+import           Data.String                             ( IsString )
 import qualified Data.Text                               as T
 import           Data.Time
 
@@ -121,3 +123,10 @@ migrateQueriesAddReplayedAt old =
     QueryLog (V001._queryLogId tbl) (V001._queryLogTime tbl) (V001._queryLogEndpoint tbl)
              (V001._queryLogSuccess tbl) (V001._queryLogErrMsg tbl) (V001._queryLogErrJson tbl)
     <$> addColumn (field "replayed_at" (maybeType (DataType (timestampType Nothing True))))
+
+-- | Partial index on failed query logs (@WHERE NOT success@) supporting fast
+-- retrieval of recent failures without scanning 26M+ successful rows.
+extraQueryLogsIndexMigrations :: IsString a => [a]
+extraQueryLogsIndexMigrations =
+  [ "CREATE INDEX IF NOT EXISTS queries_failed_time_desc_idx ON public.queries (\"time\" DESC, id DESC) WHERE NOT success"
+  ]

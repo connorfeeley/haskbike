@@ -1,8 +1,12 @@
+{-# LANGUAGE DeriveAnyClass #-}
+
 -- | Database queries and expressions for station occupancy.
 
 module Haskbike.Database.Operations.StationOccupancy
-     ( lookupStationOccupancy
+     ( OccupancyCacheDb (..)
+     , lookupStationOccupancy
      , occupancyCacheBucket
+     , occupancyCacheDb
      , queryStationOccupancy
      , queryStationOccupancyBucketed
      , queryStationOccupancyE
@@ -11,7 +15,6 @@ module Haskbike.Database.Operations.StationOccupancy
      ) where
 
 import           Control.Lens                                hiding ( reuse, (<.) )
-import           Control.Monad
 
 import           Data.Int                                    ( Int32 )
 import qualified Data.Text                                   as T
@@ -19,17 +22,17 @@ import           Data.Time
 import           Data.Time.Extras                            ( ceilingUtcToBucket, floorUtcToBucket )
 
 import           Database.Beam                               hiding ( Database )
-import           Database.Beam.Backend.SQL.BeamExtensions    ( MonadBeamInsertReturning, conflictingFields,
-                                                               runInsertReturningList )
-import           Database.Beam.Postgres                      ( Postgres )
-import qualified Database.Beam.Postgres                      as Pg
+import qualified Database.Beam                               as Beam
+import           Database.Beam.Backend.SQL.BeamExtensions    ( MonadBeamInsertReturning )
+import           Database.Beam.Postgres                      ( Pg, Postgres )
 import qualified Database.Beam.Postgres.Full                 as Pg
 
 import           Effectful
 
 import           Haskbike.Database.BikeShare
+import           Haskbike.Database.CustomExpressions         ( currentTimestampUtc_ )
 import           Haskbike.Database.Expressions
-import           Haskbike.Database.Operations.Utils
+import           Haskbike.Database.Operations.Utils          ( stationIdCond )
 import           Haskbike.Database.Tables.StationInformation
 import           Haskbike.Database.Tables.StationOccupancy
 import           Haskbike.Database.Tables.StationStatus
@@ -42,6 +45,24 @@ greatest_ = customExpr_ (\a b -> "GREATEST(" <> a <> ", " <> b <> ")")
 least_    = customExpr_ (\a b -> "LEAST("    <> a <> ", " <> b <> ")")
 
 
+-- | Standalone Beam database view joining @station_occupancy_buckets@ with
+-- @station_occupancy@ and @station_information@ without altering the migrated
+-- @V007.BikeshareDb@ schema signature.
+data OccupancyCacheDb f = OccupancyCacheDb
+  { _occCacheBuckets     :: f (TableEntity StationOccupancyBucketT)
+  , _occCacheOccupancy   :: f (TableEntity StationOccupancyT)
+  , _occCacheInformation :: f (TableEntity StationInformationT)
+  } deriving (Generic, Beam.Database Postgres)
+
+occupancyCacheDb :: DatabaseSettings Postgres OccupancyCacheDb
+occupancyCacheDb = defaultDbSettings `withDbModification`
+  (dbModification :: DatabaseModification (DatabaseEntity Postgres OccupancyCacheDb) Postgres OccupancyCacheDb)
+  { _occCacheBuckets     = stnOccupancyBucketModification
+  , _occCacheOccupancy   = stnOccupancyModification
+  , _occCacheInformation = stationInformationModification
+  }
+
+
 -- | Query how long each station has been both empty and full for.
 stationOccupancyE :: Integral a
                   => Maybe a -> UTCTime -> UTCTime
@@ -50,133 +71,76 @@ stationOccupancyE :: Integral a
                                               )
 stationOccupancyE = stationOccupancyThreshE 0 0
 
--- | Query how long each station has been both empty and full for, with variable thresholds for being empty or full.
+-- | Single-pass @LEAD@-only occupancy calculation with @CROSS JOIN LATERAL@
+-- lookup of each station's latest 'StationInformation' at or before @endTime@.
+--
+-- Scans @station_status@ once over @[startTime - 12h, endTime + 1h]@, computes
+-- @next_reported = LEAD(last_reported, 1, endTime)@ in a single window pass,
+-- aggregates @empty_sec@ and @full_sec@ (returning @NULL@ when a station never
+-- touched either threshold within @[startTime, endTime]@, matching legacy
+-- semantics), filters to stations with at least one status inside
+-- @[startTime, endTime]@ via @BOOL_OR@, and joins @station_information@ via
+-- @LATERAL (... ORDER BY reported DESC, id DESC LIMIT 1)@.
 stationOccupancyThreshE :: Integral a
                         => Int32 -> Int32 -> Maybe a -> UTCTime -> UTCTime
                         -> Q Postgres BikeshareDb s ( StationInformationT (QGenExpr QValueContext Postgres s)
                                                     , (QGenExpr QValueContext Postgres s (Maybe Int32), QGenExpr QValueContext Postgres s (Maybe Int32))
                                                     )
 stationOccupancyThreshE emptyThresh fullThresh stationId startTime endTime = do
-  let statusCount = aggregate_ (\row -> ( group_ ((_unInformationStationId . _statusInfoId . _statusCommon) row)
-                                        , as_ @Int32 countAll_
-                                        )
-                               ) $
-                    filter_ (\row -> between_ (row ^. statusLastReported) (val_ startTime) (val_ endTime)) $
-                    all_ (bikeshareDb ^. bikeshareStationStatus)
-  let infoStations = Pg.pgNubBy_ (\inf -> cast_ (_infoStationId inf) (int :: DataType Postgres Int32)) $
-                     orderBy_ (\inf -> (asc_ (_infoStationId inf), desc_ (_infoReported inf))) $
-                     filter_ (\inf -> _infoReported inf <=. val_ endTime) $
-                     filter_ (infoStationIdCond stationId) $
-                     all_ (bikeshareDb ^. bikeshareStationInformation)
+  let scanStart = addUTCTime (-12 * 60 * 60) startTime
+      scanEnd   = addUTCTime (  1 * 60 * 60) endTime
+      windowed =
+        withWindow_
+          (\s -> frame_ (partitionBy_ ((_unInformationStationId . _statusInfoId . _statusCommon) s))
+                        (orderPartitionBy_ ( (asc_ . _statusLastReported . _statusCommon) s
+                                           , (asc_ . _unInformationReported . _statusInfoId . _statusCommon) s
+                                           ))
+                        noBounds_)
+          (\s w ->
+            ( (_unInformationStationId . _statusInfoId . _statusCommon) s
+            , s ^. statusLastReported
+            , s ^. statusNumBikesAvailable
+            , s ^. statusNumDocksAvailable
+            , leadWithDefault_ (s ^. statusLastReported) (val_ (1 :: Int32)) (val_ endTime) `over_` w
+            ))
+          (filter_ (\s -> between_ (s ^. statusLastReported) (val_ scanStart) (val_ scanEnd) &&.
+                          stationIdCond stationId s)
+                   (all_ (bikeshareDb ^. bikeshareStationStatus)))
 
-  -- Get station ID and amount of seconds the station was empty and full.
-  let emptyFullQuery =
-        aggregate_ (\(row, (nReported, _, _), _pReported) ->
-                      let period_start = greatest_ (row ^. statusLastReported) (val_ startTime)
-                          period_end = least_ nReported (val_ endTime)
-                       in ( group_ ((_unInformationStationId . _statusInfoId . _statusCommon) row)
-                          -- 0 bikes available means the station is empty
-                          , fromMaybe_ 0 (sum_ (ifThenElse_ (row ^. statusNumBikesAvailable ==. val_ emptyThresh)
-                                                 (timeDelta period_end period_start) 0
-                                               ) `filterWhere_` (period_start <. period_end))
-                          -- 0 docks available means the station is full
-                          , fromMaybe_ 0 (sum_ (ifThenElse_ (row ^. statusNumDocksAvailable ==. val_ fullThresh)
-                                                 (timeDelta period_end period_start) 0
-                                               ) `filterWhere_` (period_start <. period_end))
-                          )) $
-          filter_ (\(row, lead, lag) -> keepRow emptyThresh fullThresh row lead lag) $
-          emptyFullRows stationId startTime endTime
-  do
-    (info, _statusCount') <- do
-      -- Get the latest info not newer than the end time.
-      info <- infoStations
-      -- Join the station info with the status rows counts for each station, always including the info rows.
-      (ssId, count) <- leftJoin_'
-                       statusCount
-                       (\(ssId, statusCount') -> ssId ==?. (info ^. infoStationId) &&?. statusCount' /=?. val_ 0)
-      guard_ (isJust_ ssId &&. isJust_ count)
-      pure (info, count)
+  (sid, hasRowInRange, hasInteresting, emptySum, fullSum) <-
+    aggregate_ (\(sId, lr, bikes, docks, nextLr) ->
+      let interesting = any_ (sqlBool_ ((bikes <=. val_ emptyThresh ||. docks <=. val_ fullThresh) &&.
+                                        lr <. val_ endTime &&.
+                                        nextLr >=. val_ startTime))
+          periodStart = greatest_ lr (val_ startTime)
+          periodEnd   = least_ nextLr (val_ endTime)
+          emptyS      = cast_ (fromMaybe_ (val_ (0 :: Int32))
+                          (sum_ (ifThenElse_ (bikes ==. val_ emptyThresh) (as_ @Int32 (timeDelta periodEnd periodStart)) (val_ (0 :: Int32)))
+                            `filterWhere_` (periodStart <. periodEnd))) int
+          fullS       = cast_ (fromMaybe_ (val_ (0 :: Int32))
+                          (sum_ (ifThenElse_ (docks ==. val_ fullThresh) (as_ @Int32 (timeDelta periodEnd periodStart)) (val_ (0 :: Int32)))
+                            `filterWhere_` (periodStart <. periodEnd))) int
+      in ( group_ sId
+         , any_ (sqlBool_ (between_ lr (val_ startTime) (val_ endTime)))
+         , interesting
+         , emptyS
+         , fullS
+         ))
+      windowed
 
-    -- Join the station info with the station empty/full results, always including the info rows.
-    (_sId, empty, full) <- leftJoin_'
-                           emptyFullQuery
-                           (\(sId', _, _) -> sId' ==?. (info ^. infoStationId))
+  guard_' hasRowInRange
 
-    pure (info, (empty, full))
+  let emptySec = ifThenElse_ (isTrue_ hasInteresting) (just_ emptySum) nothing_
+      fullSec  = ifThenElse_ (isTrue_ hasInteresting) (just_ fullSum)  nothing_
 
+  info <- Pg.lateral_ sid $ \sid' ->
+    limit_ 1 $
+    orderBy_ (\inf -> (desc_ (_infoReported inf), desc_ (_infoId inf))) $ do
+      inf <- all_ (bikeshareDb ^. bikeshareStationInformation)
+      guard_ (_infoStationId inf ==. sid' &&. _infoReported inf <=. val_ endTime)
+      pure inf
 
-emptyFullRows :: Integral a
-              => Maybe a -> UTCTime -> UTCTime
-              -> Q Postgres BikeshareDb s (StationStatusT (QGenExpr QValueContext Postgres s), (QGenExpr QValueContext Postgres s UTCTime, QGenExpr QValueContext Postgres s Int32, QGenExpr QValueContext Postgres s Int32), (QGenExpr QValueContext Postgres s UTCTime, QGenExpr QValueContext Postgres s Int32, QGenExpr QValueContext Postgres s Int32))
-emptyFullRows stationId' startTime' endTime' =
-  filter_ (\(row, (lead, _, _), (lag, _, _)) -> (row  ^. statusLastReported) <. val_ endTime' &&.
-                                                lead >=. val_ startTime' ||.
-                                                (lag  <. val_ startTime' &&. (row ^. statusLastReported) >=. val_ startTime')
-          ) $
-    withWindow_ (\row -> frame_ (partitionBy_ ((_unInformationStationId . _statusInfoId . _statusCommon) row))
-                                (orderPartitionBy_
-                                 ( (asc_ . _unInformationStationId . _statusInfoId . _statusCommon) row
-                                 , (asc_ . _statusLastReported . _statusCommon) row)
-                                )
-                                noBounds_
-                )
-                (\row w -> ( row
-                           , ( leadWithDefault_ (row ^. statusLastReported     ) (val_ (1 :: Int32)) (val_ endTime')  `over_` w
-                             , leadWithDefault_ (row ^. statusNumBikesAvailable) (val_ (1 :: Int32)) (val_ 0) `over_` w
-                             , leadWithDefault_ (row ^. statusNumDocksAvailable) (val_ (1 :: Int32)) (val_ 0) `over_` w
-                             )
-                           , ( lagWithDefault_ (row ^. statusLastReported     ) (val_ (1 :: Int32)) (val_ startTime') `over_` w
-                             , lagWithDefault_ (row ^. statusNumBikesAvailable) (val_ (1 :: Int32)) (val_ 0) `over_` w
-                             , lagWithDefault_ (row ^. statusNumDocksAvailable) (val_ (1 :: Int32)) (val_ 0) `over_` w
-                             )
-                           )
-                ) $
-        filter_ (stationIdCond stationId') $
-        filter_ (\row -> between_ (row ^. statusLastReported) (val_ (addUTCTime (-12 * 60 * 60) startTime')) (val_ (addUTCTime (1 * 60 * 60) endTime'))) $
-        all_ (bikeshareDb ^. bikeshareStationStatus)
-
--- * Functions to determine if a row should be considered in occupancy calculation.
-
-keepRow :: (SqlValable (Columnar f Int32), SqlOrd (QGenExpr ctx Postgres s) (Columnar f Int32))
-        => HaskellLiteralForQExpr (Columnar f Int32)
-        -> HaskellLiteralForQExpr (Columnar f Int32)
-        -> StationStatusT f
-        -> (C f UTCTime, C f Int32, C f Int32)
-        -> (C f UTCTime, C f Int32, C f Int32)
-        -> QGenExpr ctx Postgres s Bool
-keepRow emptyThresh fullThresh row (leadReported, leadBikes, leadDocks) (lag, lagBikes, lagDocks) =
-  keepForEmpty emptyThresh fullThresh row (leadReported, leadBikes, leadDocks) (lag, lagBikes, lagDocks) ||.
-  keepForFull  emptyThresh fullThresh row (leadReported, leadBikes, leadDocks) (lag, lagBikes, lagDocks)
-
--- Keep row if significant to bikes available (empty: == 0) query.
-keepForEmpty :: (SqlValable (Columnar f Int32), SqlOrd (QGenExpr ctx Postgres s) (Columnar f Int32))
-             => HaskellLiteralForQExpr (Columnar f Int32)
-             -> HaskellLiteralForQExpr (Columnar f Int32)
-             -> StationStatusT f
-             -> (C f UTCTime, C f Int32, C f Int32)
-             -> (C f UTCTime, C f Int32, C f Int32)
-             -> QGenExpr ctx Postgres s Bool
-keepForEmpty emptyThresh _fullThresh row (_leadReported, leadBikes, _leadDocks) (_lagReported, lagBikes, _lagDocks) =
-  isEmpty ||. (notEmpty &&. prevEmpty)
-  where isEmpty       = (row ^. statusNumBikesAvailable) <=. val_ emptyThresh
-        notEmpty      = not_ isEmpty
-        prevEmpty     = lagBikes  <=. val_ emptyThresh
-        _nextNotEmpty = not_ (leadBikes <=. val_ emptyThresh)
-
--- Keep row if significant to docks available (full: == 0) query.
-keepForFull :: (SqlValable (Columnar f Int32), SqlOrd (QGenExpr ctx Postgres s) (Columnar f Int32))
-            => HaskellLiteralForQExpr (Columnar f Int32)
-            -> HaskellLiteralForQExpr (Columnar f Int32)
-            -> StationStatusT f
-            -> (C f UTCTime, C f Int32, C f Int32)
-            -> (C f UTCTime, C f Int32, C f Int32)
-            -> QGenExpr ctx Postgres s Bool
-keepForFull _emptyThresh fullThresh row (_leadReported, _leadBikes, leadDocks) (_lagReported, _lagBikes, lagDocks) =
-  isFull ||. (notFull &&. prevFull)
-  where isFull       = row ^. statusNumDocksAvailable <=. val_ fullThresh
-        notFull      = not_ isFull
-        prevFull     = lagDocks  <=. val_ fullThresh
-        _nextNotFull = not_ (leadDocks <=. val_ fullThresh )
+  pure (info, (emptySec, fullSec))
 
 
 -- * Functions for querying station occupancy and caching results.
@@ -205,35 +169,70 @@ cacheStationOccupancy emptyThresh fullThresh stationId startT endT =
            , empty
            , full
            )))
-    -- Was 'conflictingFields primaryKey' originally. That emits a column
-    -- list whose names didn't match the @uniq_station_occupancy@ unique
-    -- constraint at runtime (Beam's resolution of the nested
-    -- @PrimaryKey StationInformationT@ inside @_stnOccInfo@ produced
-    -- column names that Postgres couldn't bind to the constraint,
-    -- yielding @42P10 there is no unique or exclusion constraint
-    -- matching the ON CONFLICT specification@). Referring to the
-    -- constraint by name is unambiguous. The constraint itself is
-    -- created idempotently by @extraOccupancyKeyMigrations@.
+    -- Referring to the constraint by name avoids Beam nested-key column resolution
+    -- mismatches (42P10). The constraint itself is created idempotently by
+    -- @extraOccupancyKeyMigrations@.
     (Pg.conflictingConstraint "uniq_station_occupancy") Pg.onConflictUpdateAll
 
 
+-- | Mark an all-stations occupancy cache bucket as completely filled in
+-- @station_occupancy_buckets@.
+markOccupancyBucketFilled :: MonadBeam Postgres m
+                          => UTCTime -> UTCTime -> Int32 -> Int32 -> m ()
+markOccupancyBucketFilled startT endT emptyThresh fullThresh =
+  runInsert $
+    Pg.insertOnConflict (_occCacheBuckets occupancyCacheDb)
+      (insertExpressions
+        [ StationOccupancyBucket (val_ startT) (val_ endT) (val_ emptyThresh) (val_ fullThresh) currentTimestampUtc_ ])
+      (Pg.conflictingFields primaryKey)
+      (Pg.onConflictUpdateInstead _occBucketFilledAt)
+
+
 -- | Lookup station occupancy record from cache table.
+--
+-- For @stationId = Nothing@ (all-stations queries), joins against
+-- @station_occupancy_buckets@ so a prior single-station fill can never poison
+-- an all-stations lookup with partial results.
 lookupStationOccupancy :: Integral a
                        => Int32 -> Int32 -> Maybe a -> UTCTime -> UTCTime
-                       -> Q Postgres BikeshareDb s (StationInformationT (QGenExpr QValueContext Postgres s), StationOccupancyT (QExpr Postgres s))
-lookupStationOccupancy emptyThresh fullThresh stationId startT endT = do
-  occupancy <- all_ (_bikeshareStationOccupancy bikeshareDb)
-  guard_' (_stnOccRangeStart occupancy  ==?. val_ startT        &&?.
-           _stnOccRangeEnd   occupancy  ==?. val_ endT          &&?.
-           _stnOccEmptyThresh occupancy ==?. val_ emptyThresh   &&?.
-           _stnOccFullThresh  occupancy ==?. val_ fullThresh
-          )
-
-  info <- filter_' (\inf -> _stnOccInfo occupancy `references_'` inf) $
-          filter_  (infoStationIdCond stationId) $
-          all_ (_bikeshareStationInformation bikeshareDb)
-  guard_ (_stnOccInfo occupancy ==. primaryKey info)
+                       -> Q Postgres OccupancyCacheDb s (StationInformationT (QGenExpr QValueContext Postgres s), StationOccupancyT (QExpr Postgres s))
+lookupStationOccupancy emptyThresh fullThresh (Just sid) startT endT = do
+  occupancy <- all_ (_occCacheOccupancy occupancyCacheDb)
+  guard_ (_stnOccRangeStart  occupancy ==. val_ startT &&.
+          _stnOccRangeEnd    occupancy ==. val_ endT   &&.
+          _stnOccEmptyThresh occupancy ==. val_ emptyThresh &&.
+          _stnOccFullThresh  occupancy ==. val_ fullThresh &&.
+          (_unInformationStationId . _stnOccInfo) occupancy ==. val_ (fromIntegral sid))
+  info <- join_' (_occCacheInformation occupancyCacheDb) (\inf ->
+            _stnOccInfo occupancy `references_'` inf)
   pure (info, occupancy)
+lookupStationOccupancy emptyThresh fullThresh Nothing startT endT = do
+  bucket <- all_ (_occCacheBuckets occupancyCacheDb)
+  guard_ (_occBucketRangeStart  bucket ==. val_ startT &&.
+          _occBucketRangeEnd    bucket ==. val_ endT   &&.
+          _occBucketEmptyThresh bucket ==. val_ emptyThresh &&.
+          _occBucketFullThresh  bucket ==. val_ fullThresh)
+  occupancy <- join_ (_occCacheOccupancy occupancyCacheDb) (\occ ->
+                 _stnOccRangeStart  occ ==. _occBucketRangeStart  bucket &&.
+                 _stnOccRangeEnd    occ ==. _occBucketRangeEnd    bucket &&.
+                 _stnOccEmptyThresh occ ==. _occBucketEmptyThresh bucket &&.
+                 _stnOccFullThresh  occ ==. _occBucketFullThresh  bucket)
+  info <- join_' (_occCacheInformation occupancyCacheDb) (\inf ->
+            _stnOccInfo occupancy `references_'` inf)
+  pure (info, occupancy)
+
+
+-- | Fill @station_occupancy@ (and @station_occupancy_buckets@ when @stationId = Nothing@)
+-- and return the resulting @(StationInformation, StationOccupancy)@ rows.
+fillStationOccupancyBeam :: Integral a
+                         => Int32 -> Int32 -> Maybe a -> UTCTime -> UTCTime
+                         -> Pg [(StationInformation, StationOccupancy)]
+fillStationOccupancyBeam emptyThresh fullThresh stationId startT endT = do
+  runInsert $ cacheStationOccupancy emptyThresh fullThresh stationId startT endT
+  case stationId of
+    Nothing -> markOccupancyBucketFilled startT endT emptyThresh fullThresh
+    Just _  -> pure ()
+  runSelectReturningList . select $ lookupStationOccupancy emptyThresh fullThresh stationId startT endT
 
 
 -- | Query the station occupancy, either returning cached data or caching it
@@ -241,7 +240,9 @@ lookupStationOccupancy emptyThresh fullThresh stationId startT endT = do
 --
 -- The lookup is done OUTSIDE the cache-fill transaction so concurrent
 -- callers see each other's committed fills and don't all redo the
--- expensive 'stationOccupancyThreshE' work. Logs each call as
+-- expensive calculation. Single-station fills never mark a bucket complete in
+-- @station_occupancy_buckets@, preventing partial cache poisoning on subsequent
+-- all-stations lookups. Logs each call as
 -- @[occupancy-cache] HIT|MISS station=... start=... end=... rows=N@
 -- at Debug severity (visible with @just serve --log-database@).
 queryStationOccupancy :: (Database :> es, Log :> es, Integral a, Show a)
@@ -257,8 +258,13 @@ queryStationOccupancy emptyThresh fullThresh stationId startT endT = do
   case cached of
     [] -> do
       logDebug $ "[occupancy-cache] MISS " <> tag
-      result <- withPostgresTransaction $
-                  queryStationOccupancyE emptyThresh fullThresh stationId startT endT
+      result <- withPostgresTransaction $ do
+        -- Re-check inside transaction in case another caller filled while we waited.
+        cached' <- runSelectReturningList . select $
+                     lookupStationOccupancy emptyThresh fullThresh stationId startT endT
+        case cached' of
+          [] -> fillStationOccupancyBeam emptyThresh fullThresh stationId startT endT
+          xs -> pure xs
       logDebug $ "[occupancy-cache] FILLED " <> tag <> " rows=" <> T.pack (show (length result))
       pure result
     xs -> do
@@ -292,35 +298,35 @@ queryStationOccupancyBucketed emptyThresh fullThresh stationId startT endT =
     (floorUtcToBucket   occupancyCacheBucket startT)
     (ceilingUtcToBucket occupancyCacheBucket endT)
 
--- | Pre-populate the @station_occupancy@ cache for every station whose
--- @info_active@ is currently true, for the bucket-aligned range
--- @[floor(end - span), ceiling(end)]@. Idempotent: the underlying
--- @INSERT ... ON CONFLICT@ updates the row in place.
+-- | Pre-populate the @station_occupancy@ cache for every station for the
+-- bucket-aligned range @[floor(end - span), ceiling(end)]@ and mark the bucket
+-- complete in @station_occupancy_buckets@. Idempotent: the underlying
+-- @INSERT ... ON CONFLICT@ updates the rows in place.
 --
 -- Intended for periodic invocation (cron / systemd timer) so the request
--- path always hits the cache. The expensive 'stationOccupancyThreshE' CTE
--- runs once per bucket here, off the request path.
+-- path always hits the cache.
 warmStationOccupancyAllStations :: Database :> es
                                 => Int32 -> Int32 -> UTCTime -> NominalDiffTime
                                 -> Eff es ()
 warmStationOccupancyAllStations emptyThresh fullThresh anchorEnd spanSec = do
   let endBucket   = ceilingUtcToBucket occupancyCacheBucket anchorEnd
       startBucket = floorUtcToBucket   occupancyCacheBucket (addUTCTime (negate spanSec) anchorEnd)
-  withPostgresTransaction $
-    runInsert $
-      cacheStationOccupancy emptyThresh fullThresh
-        (Nothing :: Maybe Int32)
-        startBucket endBucket
+  withPostgresTransaction $ do
+    runInsert $ cacheStationOccupancy emptyThresh fullThresh (Nothing :: Maybe Int32) startBucket endBucket
+    markOccupancyBucketFilled startBucket endBucket emptyThresh fullThresh
 
 queryStationOccupancyE :: (Integral a, MonadBeamInsertReturning Postgres m)
                       => Int32 -> Int32 -> Maybe a -> UTCTime -> UTCTime
                       -> m [(StationInformation, StationOccupancy)]
 queryStationOccupancyE emptyThresh fullThresh stationId startT endT = do
-  occLookup <- runSelectReturningList . select $ lookupStationOccupancy 0 0 stationId startT endT
+  occLookup <- runSelectReturningList . select $ lookupStationOccupancy emptyThresh fullThresh stationId startT endT
   case occLookup of
     -- No cached data found: calculate, store, and return it.
     [] -> do
-      void $ runInsertReturningList $ cacheStationOccupancy emptyThresh fullThresh stationId startT endT
+      runInsert $ cacheStationOccupancy emptyThresh fullThresh stationId startT endT
+      case stationId of
+        Nothing -> markOccupancyBucketFilled startT endT emptyThresh fullThresh
+        Just _  -> pure ()
       runSelectReturningList . select $ lookupStationOccupancy emptyThresh fullThresh stationId startT endT
 
     -- Cached data found: return it.

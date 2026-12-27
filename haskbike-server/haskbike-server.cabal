@@ -60,7 +60,7 @@ build-type:         Simple
 common compile-flags
     -- ghc-options: -Wall -fwrite-ide-info -fprof-auto -threaded
     -- ghc-options: -Wall -fwrite-ide-info -fprof-auto
-    ghc-options: -Wall -fwrite-ide-info -threaded
+    ghc-options: -Wall -O2 -fwrite-ide-info -threaded
     -- Link with gold on Linux.
     if os(linux)
       ghc-options:       -optl-fuse-ld=gold
@@ -97,6 +97,7 @@ library
                     , Haskbike.Server.Data.StationList
                     , Haskbike.Server.Data.EmptyFullData
                     , Haskbike.Server.Data.FactorsCSV
+                    , Haskbike.Server.Data.FastJSON
                     , Haskbike.Server.Data.QueryHistory
                     , Haskbike.Server.Page.IndexPage
                     , Haskbike.Server.Page.List.Common
@@ -116,6 +117,8 @@ library
                     , Haskbike.Server.Page.Utils
                     , Haskbike.Server.Page.Debug.LandingPage
                     , Haskbike.Server.Cache.ChargingInfra
+                    , Haskbike.Server.Cache.ServerCaches
+                    , Haskbike.Server.Cache.TTL
                     , Haskbike.Server.PureCSS
                     , Haskbike.Server.RobotsTXT
 
@@ -162,12 +165,13 @@ library
                     , containers
                     , effectful
                     , mtl
+                    , stm
                     , text
                     , time
                     , unliftio
-                    , data-default
                     , uuid
                     , vault
+                    , vector
                     , string-conversions
                     , resource-pool >= 0.4.0.0
 
@@ -182,12 +186,14 @@ library
 
                     , aeson
                     , aeson-pretty
+                    , http-media
                     , http-types
                     , lucid
                     , servant-lucid
                     , servant
                     , servant-server
                     , wai
+                    , wai-app-static
                     , wai-extra
                     , warp
 
@@ -207,7 +213,9 @@ test-suite haskbike-server-test
     ghc-options:      "-with-rtsopts=-N"
 
     -- Modules included in this test suite, other than Main.
-    other-modules:    TestStationMap
+    other-modules:    TestExternalAssets
+                    , TestOptimizations
+                    , TestStationMap
 
     -- The interface type and version of the test suite.
     type:             exitcode-stdio-1.0
@@ -220,6 +228,11 @@ test-suite haskbike-server-test
 
     -- Test dependencies.
     build-depends:    base
+                    , aeson
+                    , beam-core
+                    , effectful
+                    , haskbike-client
+                    , haskbike-database
                     , haskbike-server
                     , lucid
                     , servant
@@ -227,3 +240,4 @@ test-suite haskbike-server-test
                     , tasty-hunit
                     , text
                     , time
+                    , vector

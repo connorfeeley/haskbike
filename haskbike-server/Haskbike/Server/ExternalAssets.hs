@@ -166,11 +166,12 @@ data GoatCounterAnalytics where
 
 instance HasAssetDetails GoatCounterAnalytics where
   getAssetDetails (ExternalAssetVendored static) = ExternalAssetDetails (ExternalAssetVendored static)
-                                                   "/count.js"
-                                                   "sha384-QGgNMMRFTi8ul5kHJ+vXysPe8gySvSA/Y3rpXZiRLzKPIw8CWY+a3ObKmQsyDr+a"
+                                                   ("/" <> toUrlPiece static <> "/count.js")
+                                                   "sha384-ibA+WLRCY3W4rrf/Qi6Z02iu3FWDJOW41oKXAKzGUka17bnDTswba03X3emshpZS"
+  -- The CDN URL is unversioned and can change independently of Haskbike, so it has no SRI hash.
   getAssetDetails ExternalAssetCDN               = ExternalAssetDetails ExternalAssetCDN
                                                    "https://stats.bikes.cfeeley.org/count.js"
-                                                   "sha384-QGgNMMRFTi8ul5kHJ+vXysPe8gySvSA/Y3rpXZiRLzKPIw8CWY+a3ObKmQsyDr+a"
+                                                   ""
 
 
 -- | Leaflet JS asset details.

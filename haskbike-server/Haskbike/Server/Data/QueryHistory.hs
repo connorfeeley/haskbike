@@ -4,6 +4,7 @@
 
 module Haskbike.Server.Data.QueryHistory
      ( FromRecords (..)
+     , QueryHistoryDetailRecord (..)
      , QueryHistoryRecord (..)
      , ToLocalTime (..)
      ) where
@@ -48,6 +49,12 @@ instance (ToJSON t, FormatTime t) => ToJSON (QueryHistoryRecord t) where
            , "successful"          .= successful record
            , "failed"              .= failed record
            ]
+  toEncoding record =
+    pairs ( "endpoint"            .= endpoint record
+         <> "total"               .= total record
+         <> "successful"          .= successful record
+         <> "failed"              .= failed record
+          )
 
 instance FromRecords (EndpointQueried, (Int32, Double, Maybe UTCTime), (Int32, Double, Maybe UTCTime), (Int32, Double, Maybe UTCTime)) (QueryHistoryRecord UTCTime) where
   fromRecords (ep, (total, avgTimeTotal, latest), (successful, avgTimeSuccessful, latestSuccess), (failed, avgTimeFailed, latestFail)) = QueryHistoryRecord
@@ -83,6 +90,13 @@ instance (ToJSON t, FormatTime t) => ToJSON (QueryHistoryDetailRecord t) where
            , "avg-interval" .= toInterval (avgInterval record)
            , "latest-query" .= (formatTimeHtml <$> latest record)
            ]
+    where
+      toInterval = T.pack . formatTime defaultTimeLocale "%d:%H:%M:%S"
+  toEncoding record =
+    pairs ( "num-queries"  .= count record
+         <> "avg-interval" .= toInterval (avgInterval record)
+         <> "latest-query" .= (formatTimeHtml <$> latest record)
+          )
     where
       toInterval = T.pack . formatTime defaultTimeLocale "%d:%H:%M:%S"
 

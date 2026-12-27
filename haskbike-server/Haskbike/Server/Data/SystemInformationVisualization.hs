@@ -3,6 +3,7 @@
 module Haskbike.Server.Data.SystemInformationVisualization where
 
 import           Data.Aeson
+import qualified Data.Aeson.Encoding                            as E
 import           Data.Time
 
 import           Effectful
@@ -17,10 +18,10 @@ import           Haskbike.Effects.Database                      ( Database )
 
 -- | Type representing a the visualization data for a BikeShare station's status.
 data SystemInformationCountVisualization where
-  SystemInformationCountVisualization :: { _sysInfCntVisReported        :: UTCTime
-                                         , _sysInfCntVisStationCount    :: Int
-                                         , _sysInfCntVisMechanicalCount :: Int
-                                         , _sysInfCntVisEbikeCount      :: Int
+  SystemInformationCountVisualization :: { _sysInfCntVisReported        :: !UTCTime
+                                         , _sysInfCntVisStationCount    :: !Int
+                                         , _sysInfCntVisMechanicalCount :: !Int
+                                         , _sysInfCntVisEbikeCount      :: !Int
                                          } -> SystemInformationCountVisualization
   deriving (Show, Generic, Eq, Ord)
 
@@ -31,6 +32,13 @@ instance ToJSON SystemInformationCountVisualization where
            , "Mechanical Count" .= _sysInfCntVisMechanicalCount station
            , "E-Bike Count"     .= _sysInfCntVisEbikeCount      station
            ]
+
+  toEncoding station =
+    pairs ( "Reported"                 .= _sysInfCntVisReported        station
+         <> E.pair "Station Count"    (E.int (_sysInfCntVisStationCount    station))
+         <> E.pair "Mechanical Count" (E.int (_sysInfCntVisMechanicalCount station))
+         <> E.pair "E-Bike Count"     (E.int (_sysInfCntVisEbikeCount      station))
+          )
 
 -- | Convert from the Beam StationStatus type to SystemInformationVisualization
 fromBeamSysInfoCntToVisJSON :: SystemInformationCount -> SystemInformationCountVisualization

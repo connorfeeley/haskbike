@@ -1,42 +1,36 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- | In-memory TTL cache for the @comp-charging-infrastructure@ endpoint.
---
--- The @queryChargingInfrastructure@ SQL runs in ~600 ms even with the
--- V005 @(station_id, id DESC)@ index because the @WindowAgg + rank()=1@
--- pattern materialises every partition before the filter. The result
--- changes on the order of weeks (charging stations are added /
--- decommissioned slowly), so the request path can serve from an
--- in-memory cache and skip the SQL entirely for most hits.
+-- | In-memory bounded TTL + single-flight cache for the
+-- @comp-charging-infrastructure@ endpoint.
 --
 -- Strategy: bucket the requested timestamp to a 5-minute boundary, then
--- key a single-entry @IORef@ on the bucketed time + a wall-clock TTL.
--- Concurrent users hitting "now" within the same 5-minute window all
--- collide on the same bucketed key; only the first request fills the
--- cache, the rest are O(1) IORef reads.
+-- key a bounded 'TtlCache' (up to 32 entries, 5-minute TTL) on the
+-- bucketed timestamp. Concurrent users hitting "now" within the same
+-- 5-minute window coalesce onto a single in-flight DB query (single-flight),
+-- and occasional historical @?time=@ requests occupy their own slots without
+-- evicting the hot "now" entry.
 module Haskbike.Server.Cache.ChargingInfra
      ( ChargingInfraCache
      , ChargingInfraCacheEntry (..)
      , chargingInfraBucket
+     , chargingInfraMaxEntries
      , chargingInfraTtl
      , lookupOrFillChargingInfra
      , newChargingInfraCache
      ) where
 
 import           Data.Int                      ( Int32 )
-import           Data.IORef                    ( IORef, newIORef, readIORef, writeIORef )
-import           Data.Time                     ( NominalDiffTime, UTCTime, diffUTCTime, getCurrentTime )
+import           Data.Time                     ( NominalDiffTime, UTCTime )
 import           Data.Time.Extras              ( floorUtcToBucket )
 
 import           Effectful
 
 import           Haskbike.Database.Expressions ( queryChargingInfrastructure )
 import           Haskbike.Effects.Database     ( Database )
+import           Haskbike.Server.Cache.TTL     ( TtlCache, lookupOrFillMaybe, newTtlCache )
 
 
--- | A cached @queryChargingInfrastructure@ result keyed by the
--- bucketed input timestamp, along with the wall-clock time the entry
--- was filled (for TTL eviction).
+-- | Kept for backwards-compatibility with callers inspecting entry metadata.
 data ChargingInfraCacheEntry where
   ChargingInfraCacheEntry ::
     { cieBucketedAt :: !UTCTime           -- ^ bucketed @atTime@ used as the cache key
@@ -45,63 +39,36 @@ data ChargingInfraCacheEntry where
     } -> ChargingInfraCacheEntry
   deriving Show
 
--- | Single-entry cache. Multi-entry isn't worth it: the realistic
--- request space is dominated by "now" requests, all of which collide
--- on a single bucketed key. Historical timestamps fall through to the
--- database without caching, which is fine since they're rare.
-type ChargingInfraCache = IORef (Maybe ChargingInfraCacheEntry)
+-- | Bounded multi-entry TTL cache with single-flight deduplication.
+-- Historical timestamps get their own bounded slots and never evict the
+-- hot "now" entry.
+newtype ChargingInfraCache = ChargingInfraCache (TtlCache UTCTime (Int32, Int32))
 
--- | Bucket size for the cache key. 5 minutes is small enough to be
--- invisible in the UI (charging-station counts change on the order of
--- weeks) and large enough to collapse the per-microsecond @now()@
--- values that the request path generates onto a single key.
+-- | Bucket size for the cache key (5 minutes).
 chargingInfraBucket :: NominalDiffTime
 chargingInfraBucket = 300
 
--- | Time-to-live for a cache entry. Matches the bucket size: once an
--- entry has lived 5 minutes, the next request refreshes it. Keeping
--- TTL == bucket means a stable cadence of one DB hit per 5-minute
--- bucket per server process, regardless of request volume.
+-- | Time-to-live for a cache entry (5 minutes).
 chargingInfraTtl :: NominalDiffTime
 chargingInfraTtl = 300
 
+-- | Maximum number of distinct bucketed timestamps held in memory.
+chargingInfraMaxEntries :: Int
+chargingInfraMaxEntries = 32
+
 newChargingInfraCache :: MonadIO m => m ChargingInfraCache
-newChargingInfraCache = liftIO (newIORef Nothing)
+newChargingInfraCache =
+  ChargingInfraCache <$> newTtlCache chargingInfraMaxEntries chargingInfraTtl
 
 -- | Look up the cached @(stationCount, dockCount)@ pair for the given
--- timestamp; on miss or expired entry, run
--- 'queryChargingInfrastructure' and refresh the cache.
+-- timestamp; on miss or expired entry, coalesce concurrent callers via
+-- single-flight and run 'queryChargingInfrastructure' once.
 --
--- Returns 'Nothing' iff the underlying SQL query returns 'Nothing'
--- (which only happens for time-ranges before any data exists). The
--- 'Nothing' path is NOT cached so a transient empty result doesn't
--- stick around past the TTL.
---
--- v1 deliberately omits stampede prevention: two concurrent misses
--- both run the SQL query. The window is at most @chargingInfraTtl@
--- and each query is bounded at ~600 ms, so worst-case duplicate work
--- is small and the cache is still ~50x faster than uncached.
+-- Returns 'Nothing' iff the underlying SQL query returns 'Nothing'; the
+-- 'Nothing' path is NOT cached.
 lookupOrFillChargingInfra
   :: (Database :> es, IOE :> es)
   => ChargingInfraCache -> UTCTime -> Eff es (Maybe (Int32, Int32))
-lookupOrFillChargingInfra ref atTime = do
+lookupOrFillChargingInfra (ChargingInfraCache cache) atTime = do
   let bucketed = floorUtcToBucket chargingInfraBucket atTime
-  now    <- liftIO getCurrentTime
-  cached <- liftIO (readIORef ref)
-  case cached of
-    Just e | isFresh now bucketed e -> pure (Just (cieValue e))
-    _ -> do
-      result <- queryChargingInfrastructure bucketed
-      case result of
-        Just v  -> do
-          liftIO $ writeIORef ref $ Just ChargingInfraCacheEntry
-            { cieBucketedAt = bucketed
-            , cieCachedAt   = now
-            , cieValue      = v
-            }
-          pure (Just v)
-        Nothing -> pure Nothing
-  where
-    isFresh now bucketed e =
-      cieBucketedAt e == bucketed
-        && diffUTCTime now (cieCachedAt e) < chargingInfraTtl
+  lookupOrFillMaybe cache bucketed (queryChargingInfrastructure bucketed)

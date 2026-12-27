@@ -90,7 +90,9 @@ const tableBase = {
   multiColumn: false,
   search: true,
   fixedHeader: true,
-  pagination: false,
+  pagination: {
+    limit: 50,
+  },
   style: gridStyle,
 };
 

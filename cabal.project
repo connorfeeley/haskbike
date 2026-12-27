@@ -14,5 +14,5 @@ source-repository-package
 source-repository-package
   type: git
   location: https://github.com/connorfeeley/beam.git
-  tag: 39e387fcda42e89b5da5b8b1928f13b475d7ac34
+  tag: 6716620d05c85b5429463710dc1d64f955626718
   subdir: beam-core beam-postgres beam-sqlite beam-migrate

@@ -83,7 +83,7 @@ mkDatabaseConnectionPoolFrom connectFn param = liftIO $ do
   let poolSize = case (readMaybe :: String -> Maybe Int) =<< envSize of
         Just n | n > 0 -> n
         _              -> numCapabilities
-  newPool $ defaultPoolConfig (connectFn param) close 5 poolSize
+  newPool $ defaultPoolConfig (connectFn param) close 300 poolSize
 {-# INLINE mkDatabaseConnectionPoolFrom #-}
 -- | Construct a 'ConnectInfo' using values from the HASKBIKE_{PGDBHOST,USERNAME,PASSWORD} environment variables.
 mkDbConnectInfo :: MonadIO m => String -> m ConnectInfo

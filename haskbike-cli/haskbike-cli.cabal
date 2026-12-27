@@ -58,7 +58,7 @@ build-type:         Simple
 
 -- Linker (use gold) common warning flags.
 common compile-flags
-    ghc-options: -Wall -fwrite-ide-info -threaded
+    ghc-options: -Wall -O2 -fwrite-ide-info -threaded
     -- Link with gold on Linux.
     if os(linux)
       ghc-options:       -optl-fuse-ld=gold
@@ -68,7 +68,7 @@ common compile-flags
 common compile-flags-exe
     -- ghc-options: "-with-rtsopts=-N -p -s -h -l -i0.1"
     -- ghc-options: "-with-rtsopts=-N -p -s -h -l -i0.1"
-    ghc-options: "-with-rtsopts=-N"
+    ghc-options: -rtsopts "-with-rtsopts=-N -A32m"
 
 
 -- Common language extensions.

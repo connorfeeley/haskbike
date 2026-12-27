@@ -9,6 +9,7 @@ module Haskbike.Server.Middleware.Timing
 
 import           Data.Aeson              ( (.=) )
 import qualified Data.Aeson              as A
+import qualified Data.Aeson.Encoding     as E
 import qualified Data.ByteString         as BS
 import qualified Data.ByteString.Builder as BB
 import qualified Data.ByteString.Lazy    as LBS
@@ -26,7 +27,7 @@ import qualified Network.HTTP.Types      as H
 import           Network.Wai             ( Middleware, Request, Response, mapResponseHeaders, queryString, rawPathInfo,
                                            requestHeaders, requestMethod, responseHeaders, responseStatus, vault )
 
-import           System.IO               ( hFlush, stderr )
+import           System.IO               ( BufferMode (LineBuffering), hSetBuffering, stderr )
 
 
 -- | Vault key used to attach the per-request UUID to a 'Network.Wai.Request'.
@@ -60,6 +61,7 @@ requestIdToText = UUID.toText
 -- look up the same request ID inside handlers.
 mkRequestTimingMiddleware :: IO (RequestIdKey, Middleware)
 mkRequestTimingMiddleware = do
+  hSetBuffering stderr LineBuffering
   key <- V.newKey
   pure (key, timing key)
 
@@ -88,22 +90,21 @@ emitLog req resp dtSeconds reqId = do
       headerVal h = lookup h (requestHeaders req)
       asText = fmap TE.decodeUtf8
       reportedSize = case lookup H.hContentLength (responseHeaders resp) of
-        Just bs | Just n <- readBytes bs -> A.toJSON (n :: Integer)
-        _                                -> A.Null
-      payload = A.object
-        [ "ts"          .= (realToFrac now :: Double)
-        , "request_id"  .= reqId
-        , "method"      .= TE.decodeUtf8 (requestMethod req)
-        , "path"        .= TE.decodeUtf8 (rawPathInfo req)
-        , "query"       .= renderQuery (queryString req)
-        , "status"      .= H.statusCode (responseStatus resp)
-        , "duration_ms" .= durationMs
-        , "size_bytes"  .= reportedSize
-        , "user_agent"  .= asText (headerVal H.hUserAgent)
-        , "referer"     .= asText (headerVal H.hReferer)
-        ]
-  BS.hPutStr stderr (LBS.toStrict (A.encode payload <> "\n"))
-  hFlush stderr
+        Just bs | Just n <- readBytes bs -> E.integer n
+        _                                -> E.null_
+      encoding = E.pairs
+        ( E.pair "ts"          (E.double (realToFrac now))
+       <> E.pair "request_id"  (E.text reqId)
+       <> E.pair "method"      (E.text (TE.decodeUtf8 (requestMethod req)))
+       <> E.pair "path"        (E.text (TE.decodeUtf8 (rawPathInfo req)))
+       <> E.pair "query"       (E.text (renderQuery (queryString req)))
+       <> E.pair "status"      (E.int (H.statusCode (responseStatus resp)))
+       <> E.pair "duration_ms" (E.double durationMs)
+       <> E.pair "size_bytes"  reportedSize
+       <> "user_agent"      .= asText (headerVal H.hUserAgent)
+       <> "referer"         .= asText (headerVal H.hReferer)
+        )
+  BB.hPutBuilder stderr (A.fromEncoding encoding <> BB.char7 '\n')
 
 
 renderQuery :: H.Query -> Text

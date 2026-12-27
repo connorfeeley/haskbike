@@ -10,8 +10,6 @@ module Haskbike.Database.Operations.Factors
      , sumStatusFactors
      ) where
 
-import           Control.Lens                           hiding ( (.=) )
-
 import           Data.Aeson
 
 import           Database.Beam                          hiding ( Database, div_ )
@@ -78,34 +76,41 @@ instance ToJSON StatusIntegral where
            , "trailer_available_seconds"         .= intStatusSecTrailerAvailable        integral
            ]
 
+-- | Query time-weighted availability integrals per station using a single-pass Beam CTE
+-- ('integrateColumns') that computes @dt@ once per row and joins active
+-- @station_information@ rows via the partial @WHERE active = true@ index.
 queryIntegratedStatus :: Database :> es => StatusVariationQuery -> Eff es [StatusIntegral]
 queryIntegratedStatus variation = do
-  integrals <- withPostgres $ runSelectReturningList $ selectWith $ integrateColumns variation
-
-  pure $
-    map (\(sId, charging, capacity, totalSeconds, stationIntegrals, ((b, i, e, eg), (ch, co, a, m), (mb, mc, tr))) -> (
-            StatusIntegral { intStatusVariation                    = variation
-                           , intStatusStationId                    = fromIntegral sId
-                           , intStatusCharging                     = charging
-                           , intStatusCapacity                     = fromIntegral capacity
-                           , intStatusTotalSeconds                 = fromIntegral totalSeconds
-                           , intStatusSecBikesAvailable            = stationIntegrals ^. _1 & fromIntegral
-                           , intStatusSecBikesDisabled             = stationIntegrals ^. _2 & fromIntegral
-                           , intStatusSecDocksAvailable            = stationIntegrals ^. _3 & fromIntegral
-                           , intStatusSecDocksDisabled             = stationIntegrals ^. _4 & fromIntegral
-                           , intStatusSecBoostAvailable            = fromIntegral b
-                           , intStatusSecIconicAvailable           = fromIntegral i
-                           , intStatusSecEfitAvailable             = fromIntegral e
-                           , intStatusSecEfitG5Available           = fromIntegral eg
-                           , intStatusSecChloeAvailable            = fromIntegral ch
-                           , intStatusSecCosmoAvailable            = fromIntegral co
-                           , intStatusSecAstroAvailable            = fromIntegral a
-                           , intStatusSecMetroAvailable            = fromIntegral m
-                           , intStatusSecMetroBaseAvailable        = fromIntegral mb
-                           , intStatusSecMetroConnectedAvailable   = fromIntegral mc
-                           , intStatusSecTrailerAvailable          = fromIntegral tr
-                           })
-        ) integrals
+  rows <- withPostgres $ runSelectReturningList $ selectWith $ integrateColumns variation
+  pure $ map toIntegral rows
+  where
+    toIntegral
+      ( sId, chg, cap, tot
+      , (ba, bd, da, dd)
+      , ((b, i, e, eg), (ch, co, a, m), (mb, mc, tr))
+      ) =
+      StatusIntegral
+        { intStatusVariation                  = variation
+        , intStatusStationId                  = fromIntegral sId
+        , intStatusCharging                   = chg
+        , intStatusCapacity                   = fromIntegral cap
+        , intStatusTotalSeconds               = fromIntegral tot
+        , intStatusSecBikesAvailable          = fromIntegral ba
+        , intStatusSecBikesDisabled           = fromIntegral bd
+        , intStatusSecDocksAvailable          = fromIntegral da
+        , intStatusSecDocksDisabled           = fromIntegral dd
+        , intStatusSecBoostAvailable          = fromIntegral b
+        , intStatusSecIconicAvailable         = fromIntegral i
+        , intStatusSecEfitAvailable           = fromIntegral e
+        , intStatusSecEfitG5Available         = fromIntegral eg
+        , intStatusSecChloeAvailable          = fromIntegral ch
+        , intStatusSecCosmoAvailable          = fromIntegral co
+        , intStatusSecAstroAvailable          = fromIntegral a
+        , intStatusSecMetroAvailable          = fromIntegral m
+        , intStatusSecMetroBaseAvailable      = fromIntegral mb
+        , intStatusSecMetroConnectedAvailable = fromIntegral mc
+        , intStatusSecTrailerAvailable        = fromIntegral tr
+        }
 
 
 -- * Types and functions used to calculate availability factors.

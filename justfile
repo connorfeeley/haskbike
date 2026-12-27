@@ -14,8 +14,8 @@ _load_env_optional := 'if [[ -n "${_env_file_explicit:-}" || "$HASKBIKE_ENV_FILE
 
 export HOSTNAME := "$(hostname)"
 
-export CABAL_OPTS := "--with-gcc=clang --with-ld=clang --ghc-options='-fllvm -O0'"
-export CABAL := "cabal ${CABAL_OPTTS}"
+export CABAL_OPTS := env("CABAL_OPTS", "")
+export CABAL := "cabal ${CABAL_OPTS}"
 
 # To benchmark:
 # {{CABAL}} v2-run --enable-profiling exes -- --plain visualize -v --log-database +RTS -p
@@ -269,6 +269,12 @@ warm-occupancy *ARGS:
     {{ CABAL }} run haskbike-cli -- --plain -v database warm-occupancy {{ ARGS }}
 
 serve *ARGS:
+    #!/usr/bin/env bash
+    set -eo pipefail
+    {{ _load_env_optional }}
+    {{ CABAL }} v2-run haskbike-cli -- --plain serve {{ ARGS }} -v
+
+serve-profile *ARGS:
     #!/usr/bin/env bash
     set -eo pipefail
     {{ _load_env_optional }}

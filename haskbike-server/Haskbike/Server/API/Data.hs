@@ -7,6 +7,7 @@ module Haskbike.Server.API.Data
      ( statusHandler
      ) where
 
+import           Data.Aeson                                          ( toEncoding )
 import qualified Data.ByteString.Lazy                                as BL
 import           Data.Csv                                            ( encodeDefaultOrderedByName )
 import qualified Data.Text                                           as T
@@ -15,7 +16,7 @@ import           Data.Time.Extras
 
 import           Effectful
 import           Effectful.Concurrent.Async                          ( Concurrent, concurrently )
-import           Effectful.Reader.Static                             ( Reader, ask )
+import           Effectful.Reader.Static                             ( Reader, ask, asks )
 
 import           Haskbike.API.VehicleType
 import           Haskbike.Database.EventCounts
@@ -27,9 +28,12 @@ import           Haskbike.Database.StatusVariationQuery
 import qualified Haskbike.Database.Tables.StationOccupancy           as DB
 import           Haskbike.Effects.Database                           ( Database )
 import           Haskbike.Effects.Log                                ( Log, logDebug, logInfo )
+import           Haskbike.Server.Cache.ServerCaches                  ( ServerCaches (..) )
+import           Haskbike.Server.Cache.TTL                           ( cacheControlForRange, lookupOrFill )
 import           Haskbike.Server.Components.PerformanceData
 import           Haskbike.Server.Data.EmptyFullData
 import           Haskbike.Server.Data.FactorsCSV
+import           Haskbike.Server.Data.FastJSON
 import           Haskbike.Server.Data.StationList
 import           Haskbike.Server.Data.StationStatusVisualization
 import           Haskbike.Server.Data.SystemInformationVisualization
@@ -43,7 +47,7 @@ import           Servant.Server.Generic
 
 -- * Handlers.
 
-statusHandler :: (Database :> es, Log :> es, Reader ServerConfig :> es, Reader TimeZone :> es, Concurrent :> es, IOE :> es) => DataAPI (AsServerT (Eff es))
+statusHandler :: (Database :> es, Log :> es, Reader ServerConfig :> es, Reader ServerCaches :> es, Reader TimeZone :> es, Concurrent :> es, IOE :> es) => DataAPI (AsServerT (Eff es))
 statusHandler =  DataAPI { dataForStation       = stationStatusData
                          , integralsForStation  = stationIntegralData
                          , factorsForStation    = stationFactorData
@@ -56,37 +60,55 @@ statusHandler =  DataAPI { dataForStation       = stationStatusData
                          }
 
 
-stationStatusData :: (Database :> es, Log :> es, Reader ServerConfig :> es, Reader TimeZone :> es, IOE :> es) => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> Eff es [StationStatusVisualization]
+stationStatusData :: (Database :> es, Log :> es, Reader ServerConfig :> es, Reader TimeZone :> es, IOE :> es)
+                  => Maybe Int -> Maybe LocalTime -> Maybe LocalTime
+                  -> Eff es (Headers '[Header "Cache-Control" T.Text] [StationStatusVisualization])
 stationStatusData stationId startTime endTime = do
+  tz <- ask @TimeZone
+  now <- liftIO getCurrentTime
   logInfo $ "Creating JSON payload for {station ID: " <> (T.pack . show) stationId <> ", start time: " <> (T.pack . show) startTime <> ", end time: " <> (T.pack . show) endTime <> " "
   dataSource <- generateJsonDataSource stationId startTime endTime
   logDebug "Created JSON payload"
-  pure dataSource
+  pure $ addHeader (cacheControlForRange now (localTimeToUTC tz <$> endTime)) dataSource
 
 
-stationIntegralData :: (Database :> es, Log :> es, Reader TimeZone :> es, IOE :> es) => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> Eff es [StatusIntegral]
+stationIntegralData :: (Database :> es, Log :> es, Reader TimeZone :> es, IOE :> es)
+                    => Maybe Int -> Maybe LocalTime -> Maybe LocalTime
+                    -> Eff es (Headers '[Header "Cache-Control" T.Text] [FastStatusIntegral])
 stationIntegralData stationId startTime endTime = do
+  tz <- ask @TimeZone
+  now <- liftIO getCurrentTime
   logInfo $ "Creating integral JSON payload for {station ID: " <> (T.pack . show) stationId <> ", start time: " <> (T.pack . show) startTime <> ", end time: " <> (T.pack . show) endTime <> " "
-  dataSource <- generateJsonDataSourceIntegral  stationId startTime endTime
+  dataSource <- generateJsonDataSourceIntegral stationId startTime endTime
   logDebug "Created integral JSON payload"
-  pure dataSource
+  pure $ addHeader (cacheControlForRange now (localTimeToUTC tz <$> endTime)) (map FastStatusIntegral dataSource)
 
 
-stationFactorData :: (Database :> es, Log :> es, Reader TimeZone :> es, IOE :> es) => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> Eff es [StatusFactor]
+stationFactorData :: (Database :> es, Log :> es, Reader TimeZone :> es, IOE :> es)
+                  => Maybe Int -> Maybe LocalTime -> Maybe LocalTime
+                  -> Eff es (Headers '[Header "Cache-Control" T.Text] [FastStatusFactor])
 stationFactorData stationId startTime endTime = do
+  tz <- ask @TimeZone
+  now <- liftIO getCurrentTime
   logInfo $ "Creating factor JSON payload for {station ID: " <> (T.pack . show) stationId <> ", start time: " <> (T.pack . show) startTime <> ", end time: " <> (T.pack . show) endTime <> " "
-  dataSource <- generateJsonDataSourceFactor  stationId startTime endTime
+  dataSource <- generateJsonDataSourceFactor stationId startTime endTime
   logDebug "Created factor JSON payload"
-  pure dataSource
+  pure $ addHeader (cacheControlForRange now (localTimeToUTC tz <$> endTime)) (map FastStatusFactor dataSource)
 
-systemInfoDataHandler :: (Database :> es, Log :> es, Reader TimeZone :> es) => Maybe LocalTime -> Maybe LocalTime -> Eff es [SystemInformationCountVisualization]
+systemInfoDataHandler :: (Database :> es, Log :> es, Reader TimeZone :> es, IOE :> es)
+                      => Maybe LocalTime -> Maybe LocalTime
+                      -> Eff es (Headers '[Header "Cache-Control" T.Text] [SystemInformationCountVisualization])
 systemInfoDataHandler startTime endTime = do
+  tz <- ask @TimeZone
+  now <- liftIO getCurrentTime
   logInfo $ "Creating system information JSON payload for {start time: " <> (T.pack . show) startTime <> ", end time: " <> (T.pack . show) endTime <> " "
   dataSource <- generateJsonDataSourceSysInfo startTime endTime
-  logDebug "Created factor JSON payload"
-  pure dataSource
+  logDebug "Created system information JSON payload"
+  pure $ addHeader (cacheControlForRange now (localTimeToUTC tz <$> endTime)) dataSource
 
-performanceCsvHandler :: (Database :> es, Log :> es, Reader TimeZone :> es, Concurrent :> es, IOE :> es) => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> Eff es (Headers '[Header "Content-Disposition" T.Text] BL.ByteString)
+performanceCsvHandler :: (Database :> es, Log :> es, Reader TimeZone :> es, IOE :> es)
+                      => Maybe Int -> Maybe LocalTime -> Maybe LocalTime
+                      -> Eff es (Headers '[Header "Content-Disposition" T.Text, Header "Cache-Control" T.Text] BL.ByteString)
 performanceCsvHandler stationId startTime endTime = do
   tz <- ask @TimeZone
   currentUtc <- liftIO getCurrentTime
@@ -95,26 +117,28 @@ performanceCsvHandler stationId startTime endTime = do
 
   let params = StatusDataParams tz currentUtc (TimePair startTime endTime tz currentUtc)
   let range = enforceTimeRangeBounds params
+  let endUtc = localTimeToUTC tz (latestTime range)
   let variation = StatusVariationQuery (fromIntegral <$> stationId)
         [ EarliestTime (localTimeToUTC tz (earliestTime range))
-        , LatestTime   (localTimeToUTC tz (latestTime range))
+        , LatestTime   endUtc
         ]
 
-  (integrals, emptyFullTup) <- concurrently
-    (queryIntegratedStatus variation)
-    (queryStationOccupancyBucketed 0 0 stationId (localTimeToUTC tz (earliestTime range)) (localTimeToUTC tz (latestTime range)))
-
-  let emptyFull = head $ map (\(_inf, occ) -> DB.emptyFullFromSecs (DB._stnOccEmptySec occ) (DB._stnOccFullSec occ)) emptyFullTup
+  -- PerformanceDataCSV serializes only integrals and factors (never
+  -- performanceEmptyFull), so querying station_occupancy here was pure waste
+  -- (and crashed via partial 'head' when occupancy was empty).
+  integrals <- queryIntegratedStatus variation
 
   logDebug "Created performance data CSV payload"
 
-  let fileContent = encodeIntegrals emptyFull integrals
+  let emptyFullUnused = DB.EmptyFull Nothing Nothing
+      fileContent     = encodeIntegrals emptyFullUnused integrals
 
   let stationIdString :: String = maybe "system" show stationId
   let filename :: String = stationIdString <> "-performance-" <> show (earliestTime range) <> "-" <> show (latestTime range) <> ".csv"
-  let header = "attachment; filename=\"" <> (T.pack . replaceSpaces) filename <> "\""
-  logDebug $ "Added file header: " <> header
-  pure $ addHeader header (fileContent :: BL.ByteString)
+  let dispHeader = "attachment; filename=\"" <> (T.pack . replaceSpaces) filename <> "\""
+  let ccHeader   = cacheControlForRange currentUtc (localTimeToUTC tz <$> endTime)
+  logDebug $ "Added file header: " <> dispHeader
+  pure $ addHeader dispHeader (addHeader ccHeader (fileContent :: BL.ByteString))
   where
     encodeIntegrals emptyFullTup = encodeDefaultOrderedByName . map (PerformanceDataCSV . integralToPerformanceData emptyFullTup)
 
@@ -124,7 +148,9 @@ replaceSpaces (x:xs)
     | x == ' ' = "-" ++ replaceSpaces xs
     | otherwise = x : replaceSpaces xs
 
-handleDockingEventsData :: (Database :> es, Log :> es, Reader TimeZone :> es, IOE :> es) => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> Eff es [DockingEventsCount]
+handleDockingEventsData :: (Database :> es, Log :> es, Reader TimeZone :> es, IOE :> es)
+                        => Maybe Int -> Maybe LocalTime -> Maybe LocalTime
+                        -> Eff es (Headers '[Header "Cache-Control" T.Text] [FastDockingEventsCount])
 handleDockingEventsData stationId startTime endTime = do
   tz <- ask @TimeZone
   currentUtc <- liftIO getCurrentTime
@@ -138,9 +164,12 @@ handleDockingEventsData stationId startTime endTime = do
   let variation = StatusVariationQuery (fromIntegral <$> stationId) [ EarliestTime (localTimeToUTC tz earliest)
                                                                     , LatestTime   (localTimeToUTC tz latest)
                                                                     ]
-  queryDockingEventsCount variation
+  events <- queryDockingEventsCount variation
+  pure $ addHeader (cacheControlForRange currentUtc (localTimeToUTC tz <$> endTime)) (map FastDockingEventsCount events)
 
-handleChargingEventsData :: (Database :> es, Log :> es, Reader TimeZone :> es, IOE :> es) => Maybe Int -> Maybe LocalTime -> Maybe LocalTime -> Eff es [ChargingEvent]
+handleChargingEventsData :: (Database :> es, Log :> es, Reader TimeZone :> es, IOE :> es)
+                         => Maybe Int -> Maybe LocalTime -> Maybe LocalTime
+                         -> Eff es (Headers '[Header "Cache-Control" T.Text] [FastChargingEvent])
 handleChargingEventsData stationId startTime endTime = do
   tz <- ask @TimeZone
   currentUtc <- liftIO getCurrentTime
@@ -155,46 +184,62 @@ handleChargingEventsData stationId startTime endTime = do
                                                                     , LatestTime   (localTimeToUTC tz latest)
                                                                     ]
   events <- queryChargingEventsCount variation
-  let result = map (\(_info, _totalCount, efitCount, efitG5Count, cosmoCount, astroCount, metroCount) ->
-                      [ ChargingEvent EFit   (fromIntegral efitCount)
-                      , ChargingEvent EFitG5 (fromIntegral efitG5Count)
-                      , ChargingEvent Cosmo  (fromIntegral cosmoCount)
-                      , ChargingEvent Astro  (fromIntegral astroCount)
-                      , ChargingEvent Metro  (fromIntegral metroCount)
-                      ])
-               events
-  pure $ concat result
+  let result = concatMap (\(_info, _totalCount, efitCount, efitG5Count, cosmoCount, astroCount, metroCount) ->
+                            [ FastChargingEvent (ChargingEvent EFit   (fromIntegral efitCount))
+                            , FastChargingEvent (ChargingEvent EFitG5 (fromIntegral efitG5Count))
+                            , FastChargingEvent (ChargingEvent Cosmo  (fromIntegral cosmoCount))
+                            , FastChargingEvent (ChargingEvent Astro  (fromIntegral astroCount))
+                            , FastChargingEvent (ChargingEvent Metro  (fromIntegral metroCount))
+                            ])
+                         events
+  pure $ addHeader (cacheControlForRange currentUtc (localTimeToUTC tz <$> endTime)) result
 
 
-handleStationListData :: (Database :> es, Log :> es, Reader TimeZone :> es, IOE :> es)
-                      => Maybe LocalTime -> Eff es [StationListRecord]
+handleStationListData :: (Database :> es, Log :> es, Reader ServerCaches :> es, Reader TimeZone :> es, IOE :> es)
+                      => Maybe LocalTime
+                      -> Eff es (Headers '[Header "Cache-Control" T.Text] PreEncodedJSON)
 handleStationListData latestTime = do
   tz <- ask @TimeZone
   currentUtc <- liftIO getCurrentTime
-
   logInfo $ "Rendering station list data for time [" <> tshow latestTime <> "]"
-
-  latest <- queryStationBefore (maybe currentUtc (localTimeToUTC tz) latestTime)
-
-  pure $ map (uncurry StationListRecord) latest
+  encoded <- case latestTime of
+    Nothing -> do
+      cache <- asks scStationListNow
+      lookupOrFill cache () $ do
+        now <- liftIO getCurrentTime
+        latest <- queryStationBefore now
+        pure $ encodePreEncodedList (toEncoding . uncurry StationListRecord) latest
+    Just lt -> do
+      latest <- queryStationBefore (localTimeToUTC tz lt)
+      pure $ encodePreEncodedList (toEncoding . uncurry StationListRecord) latest
+  pure $ addHeader (cacheControlForRange currentUtc (localTimeToUTC tz <$> latestTime)) encoded
   where
     tshow = T.pack . show
 
 
-handleEmptyFullData :: (Database :> es, Log :> es, Reader TimeZone :> es, Concurrent :> es, IOE :> es)
-                    => Maybe LocalTime -> Maybe LocalTime -> Eff es [DB.EmptyFullRecord]
+handleEmptyFullData :: (Database :> es, Log :> es, Reader ServerCaches :> es, Reader TimeZone :> es, Concurrent :> es, IOE :> es)
+                    => Maybe LocalTime -> Maybe LocalTime
+                    -> Eff es (Headers '[Header "Cache-Control" T.Text] PreEncodedJSON)
 handleEmptyFullData start end = do
   tz <- ask @TimeZone
   currentUtc <- liftIO getCurrentTime
 
   logInfo $ "Rendering station empty/full data for time [" <> tshow start <> " - " <> tshow end <> "]"
 
-  (latest, emptyFull) <- concurrently (queryStationBefore (end' currentUtc tz))
-                                      (queryStationOccupancyBucketed 0 0 (Nothing :: Maybe Int) (start' currentUtc tz) (end' currentUtc tz)
-                                      )
-  let combined = combineStations latest (resultToEmptyFull emptyFull)
+  let startUtc    = start' currentUtc tz
+      endUtc      = end' currentUtc tz
+      startBucket = floorUtcToBucket occupancyCacheBucket startUtc
+      endBucket   = ceilingUtcToBucket occupancyCacheBucket endUtc
 
-  pure $ map (uncurry3 DB.EmptyFullRecord) combined
+  cache <- asks scStationOccupancyNow
+  encoded <- lookupOrFill cache (startBucket, endBucket) $ do
+    (latest, emptyFull) <- concurrently
+      (queryStationBefore endUtc)
+      (queryStationOccupancyBucketed 0 0 (Nothing :: Maybe Int) startUtc endUtc)
+    let combined = combineStations latest (resultToEmptyFull emptyFull)
+    pure $ encodePreEncodedList (encodeEmptyFullRecord . uncurry3 DB.EmptyFullRecord) combined
+
+  pure $ addHeader (cacheControlForRange currentUtc (localTimeToUTC tz <$> end)) encoded
   where
     resultToEmptyFull = map (\(i, occ) -> (i, DB.emptyFullFromSecs (DB._stnOccEmptySec occ) (DB._stnOccFullSec occ)))
     tshow = T.pack . show

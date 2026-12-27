@@ -33,6 +33,11 @@ Files: static-files/*
 Copyright: 2023 Connor Feeley <git@cfeeley.org>
 License: BSD-3-Clause
 
+### GoatCounter
+Files: static-files/count.js
+Copyright: Martin Tournoij <martin@arp242.net>
+License: ISC
+
 ### Pure.CSS modules
 Files: static-files/css/pure/*
 Copyright: 2013 Yahoo! Inc.
