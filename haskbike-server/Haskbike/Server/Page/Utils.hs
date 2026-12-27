@@ -83,12 +83,13 @@ makeHeadElements assetsLocation staticPath = do
   stylesheet_ (staticPath <> "/css/haskbike.css") [defer_ mempty]
   stylesheet_ (staticPath <> "/css/tooltips.css") [defer_ mempty]
 
-  script_ [ src_ (getAssetUrl @GoatCounterAnalytics assetsLocation)
-          , mkData_ "goatcounter" "https://stats.bikes.cfeeley.org/count"
-          , integrity_ (getAssetIntegrity @GoatCounterAnalytics assetsLocation)
-          , crossorigin_ "anonymous"
-          , defer_ mempty
-          ] ("" :: T.Text)
+  let goatCounterIntegrity = getAssetIntegrity @GoatCounterAnalytics assetsLocation
+  script_ ([ src_ (getAssetUrl @GoatCounterAnalytics assetsLocation)
+           , mkData_ "goatcounter" "https://stats.bikes.cfeeley.org/count"
+           ] <> [integrity_ goatCounterIntegrity | not (T.null goatCounterIntegrity)] <>
+           [ crossorigin_ "anonymous"
+           , defer_ mempty
+           ]) ("" :: T.Text)
 
 
 -- | Make a "data-" attribute suffixed with the given 'Text'.

@@ -213,7 +213,8 @@ test-suite haskbike-server-test
     ghc-options:      "-with-rtsopts=-N"
 
     -- Modules included in this test suite, other than Main.
-    other-modules:    TestOptimizations
+    other-modules:    TestExternalAssets
+                    , TestOptimizations
                     , TestStationMap
 
     -- The interface type and version of the test suite.
