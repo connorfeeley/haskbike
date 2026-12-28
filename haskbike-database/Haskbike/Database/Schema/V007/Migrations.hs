@@ -21,6 +21,7 @@ import           Database.PostgreSQL.Simple
 import           Effectful
 
 import           Haskbike.Database.Schema.V001.Migrations         ( allowDestructive )
+import qualified Haskbike.Database.Schema.V001.QueryLogs          as V001
 import qualified Haskbike.Database.Schema.V001.StationInformation as V001
 import qualified Haskbike.Database.Schema.V001.StationStatus      as V001
 import qualified Haskbike.Database.Schema.V001.SystemInformation  as V001
@@ -70,6 +71,9 @@ migrateDB = do
     forM_ V001.extraVehicleTypeColumnMigrations           $ \mig -> execute_ conn mig
     forM_ V001.extraInfoIndexMigrations                   $ \mig -> execute_ conn mig
     forM_ V001.extraSystemInformationCountIndexMigrations $ \mig -> execute_ conn mig
+    forM_ V001.extraInfoMigrations                        $ \mig -> execute_ conn mig
+    forM_ V001.extraQueriesMigrations                     $ \mig -> execute_ conn mig
+    forM_ V007.extraLookupMigrations                      $ \mig -> execute_ conn mig
     forM_ V006.extraQueryLogsIndexMigrations              $ \mig -> execute_ conn mig
     forM_ V001.extraStatusMigrations                      $ \mig -> execute_ conn mig
     forM_ V004.extraOccupancyMigrations                   $ \mig -> execute_ conn mig
