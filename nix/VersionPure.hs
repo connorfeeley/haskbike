@@ -23,4 +23,4 @@ getGitHash :: T.Text
 getGitHash = "@rev@"
 
 formatGitVersion :: T.Text -> T.Text -> Bool -> T.Text
-formatGitVersion tag date dirty = tag <> " " <> if dirty then "(dirty)" else "" <> " " <> date
+formatGitVersion tag date dirty = T.unwords $ [tag] <> ["(dirty)" | dirty] <> [date]
