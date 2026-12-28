@@ -26,9 +26,10 @@ import qualified Data.Text            as T
 import qualified Data.Text            as Text
 
 import           GHC.Generics
-import           Text.Read            ( readMaybe )
 
 import           Haskbike.API.Classes
+
+import           Text.Read            ( readMaybe )
 
 
 -- | Enumeration representing a BikeShare station physical configuration.

@@ -40,10 +40,11 @@ import           Data.Time
 import           Data.Time.Extras
 
 import           GHC.Generics             ( Generic )
-import           Text.Read                ( readMaybe )
 
 import           Haskbike.API.Classes
 import           Haskbike.API.VehicleType
+
+import           Text.Read                ( readMaybe )
 
 
 -- | Enumeration representing a BikeShare station status string.

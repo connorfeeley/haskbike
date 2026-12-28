@@ -8,11 +8,12 @@ module Haskbike.API.APIVersion
 
 import           Data.Aeson
 import qualified Data.Text            as T
-import           Text.Read            ( readMaybe )
 
 import           GHC.Generics
 
 import           Haskbike.API.Classes ( HasDataField (..) )
+
+import           Text.Read            ( readMaybe )
 
 
 -- | Data type for core response object of 'versions' API.

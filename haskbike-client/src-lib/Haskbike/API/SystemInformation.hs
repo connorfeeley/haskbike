@@ -11,9 +11,10 @@ import           Data.Aeson           ( FromJSON (parseJSON), KeyValue ((.=)), T
 import qualified Data.Text            as T
 
 import           GHC.Generics         ( Generic )
-import           Text.Read            ( readMaybe )
 
 import           Haskbike.API.Classes
+
+import           Text.Read            ( readMaybe )
 
 -- * Count of bikes by type.
 data SystemInformationVehicleCount where
