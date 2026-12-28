@@ -10,7 +10,12 @@ TAGS
 /.env.*
 !/.env.template
 /.vscode/
-/scripts/
+/scripts/*
+!/scripts/correlate-bench.py
+/bench-results/
+/.cabal/
+/.cache/
+/.config/
 /haskbike-test.hp
 /haskbike-test.prof
 /haskbike-test.eventlog
