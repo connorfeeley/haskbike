@@ -480,7 +480,7 @@ createStationInformation =
   }
 
 extraInfoMigrations :: IsString a => [a]
-extraInfoMigrations = ["ALTER TABLE public.station_status ADD CONSTRAINT fk_station_information FOREIGN KEY (info_station_id, info_reported) REFERENCES public.station_information (station_id, reported) ON UPDATE CASCADE"]
+extraInfoMigrations = ["DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_station_information' AND conrelid = 'public.station_status'::regclass) THEN ALTER TABLE public.station_status ADD CONSTRAINT fk_station_information FOREIGN KEY (info_station_id, info_reported) REFERENCES public.station_information (station_id, reported) ON UPDATE CASCADE; END IF; END $$"]
 
 -- | Index supporting the @(PARTITION BY station_id ORDER BY reported DESC, id
 -- DESC)@ window frame used by 'queryLatestInfo', 'queryLatestInfoBefore', and

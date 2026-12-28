@@ -2,6 +2,7 @@
 
 module TestDatabaseRoundtrip
      ( unit_dockingEventsExcludeTrailer
+     , unit_migrateDBRestoresExtraCatalogObjects
      , unit_roundtripStationInformation
      , unit_roundtripStationStatusStrings
      , unit_roundtripStationStatusVehicleTypes
@@ -15,7 +16,7 @@ import           Data.List                                   ( sortOn )
 import qualified Data.Map                                    as Map
 import           Data.Time                                   ( UTCTime (..), fromGregorian, timeOfDayToTime )
 
-import           Database.PostgreSQL.Simple                  ( execute_ )
+import           Database.PostgreSQL.Simple                  ( execute_, query_ )
 
 import           Haskbike.API.ResponseWrapper
 import qualified Haskbike.API.StationInformation             as AT
@@ -180,6 +181,44 @@ unit_upgradeV006ToV007 = withTempDbM Silent V006.migrateDB $ do
     assertEqual "V007 metro_base stored"      2 (newRow ^. vehicleTypesAvailableMetroBase)
     assertEqual "V007 metro_connected stored" 3 (newRow ^. vehicleTypesAvailableMetroConnected)
     assertEqual "V007 trailer stored"         4 (newRow ^. vehicleTypesAvailableTrailer)
+
+
+unit_migrateDBRestoresExtraCatalogObjects :: IO ()
+unit_migrateDBRestoresExtraCatalogObjects = withTempDbM Silent migrateDB $ do
+  void migrateDB
+
+  constraints <- withDbConnection $ \conn ->
+    query_ conn
+      "SELECT conname::text, conrelid::regclass::text, contype::text, pg_get_constraintdef(oid)::text \
+      \FROM pg_constraint \
+      \WHERE conname IN ('fk_station_information', 'fk_station_lookup') \
+      \ORDER BY conname" :: IO [(String, String, String, String)]
+  liftIO $ assertEqual "Extra foreign key constraints"
+    [ ( "fk_station_information"
+      , "station_status"
+      , "f"
+      , "FOREIGN KEY (info_station_id, info_reported) REFERENCES station_information(station_id, reported) ON UPDATE CASCADE"
+      )
+    , ( "fk_station_lookup"
+      , "station_lookup"
+      , "f"
+      , "FOREIGN KEY (info_station_id, info_reported, status_last_reported) REFERENCES station_status(info_station_id, info_reported, last_reported) ON UPDATE CASCADE"
+      )
+    ]
+    constraints
+
+  indexes <- withDbConnection $ \conn ->
+    query_ conn
+      "SELECT tablename::text, indexdef::text \
+      \FROM pg_indexes \
+      \WHERE schemaname = 'public' \
+      \AND indexname = 'queries_endpoint_time_desc_idx'" :: IO [(String, String)]
+  liftIO $ assertEqual "Extra query log index"
+    [ ( "queries"
+      , "CREATE INDEX queries_endpoint_time_desc_idx ON public.queries USING btree (endpoint, \"time\" DESC)"
+      )
+    ]
+    indexes
 
 
 -- | Verify 'allBikeEvents' counts MetroBase/MetroConnected bicycles and excludes Trailer events.

@@ -8,7 +8,6 @@ import           Control.Monad                ( unless, when )
 
 import           Data.Pool                    ( Pool )
 import qualified Data.Text                    as T
-import qualified Data.Text.IO                 as TIO
 import           Data.Text.Lazy               ( toStrict )
 import qualified Data.Text.Lazy               as TL
 import           Data.Time                    ( TimeZone, getCurrentTimeZone )
@@ -42,7 +41,6 @@ import           Options.Applicative
 
 import           Prelude                      hiding ( log, unwords )
 
-import           System.Exit                  ( exitSuccess )
 import           System.IO
 
 import           Text.Pretty.Simple.Extras
@@ -52,11 +50,6 @@ main :: IO ()
 main = do
   -- Parse command line options.
   options <- customExecParser (prefs $ helpShowGlobals <> showHelpOnEmpty <> showHelpOnError) opts
-
-  -- Check if version flag was used.
-  when (optVersion options) $ do
-    printVersionFromCabalAndGit
-    exitSuccess
 
   -- Log options when verbosity is high enough.
   when (length (optVerbose options) >= 3) $ runEff . runLogColog logStdoutAction $
@@ -98,10 +91,6 @@ main = do
     -- | Logging action for stdout.
     logStdoutAction :: LogAction IO Message
     logStdoutAction = mkLogAction Debug False
-
-    printVersionFromCabalAndGit = do
-      TIO.putStrLn $ "Version: " <> getCabalVersion
-      TIO.putStrLn $ "Git revision: " <> getGitVersion
 
     opts :: ParserInfo Options
     opts = info (parseOptions <**> helper)

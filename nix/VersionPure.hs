@@ -1,7 +1,8 @@
 -- | This module provides the pure version information for the package, for use with Nix.
 
 module Haskbike.Version
-     ( getCabalVersion
+     ( formatGitVersion
+     , getCabalVersion
      , getGitHash
      , getGitVersion
      , version
@@ -20,3 +21,6 @@ getGitVersion = "@rev@"
 
 getGitHash :: T.Text
 getGitHash = "@rev@"
+
+formatGitVersion :: T.Text -> T.Text -> Bool -> T.Text
+formatGitVersion tag date dirty = T.unwords $ [tag] <> ["(dirty)" | dirty] <> [date]

@@ -73,4 +73,4 @@ createStationLookup =
 
 
 extraLookupMigrations :: IsString a => [a]
-extraLookupMigrations = ["ALTER TABLE public.station_lookup ADD CONSTRAINT fk_station_lookup FOREIGN KEY (info_station_id, info_reported, status_last_reported) REFERENCES public.station_status (info_station_id, info_reported, last_reported) ON UPDATE CASCADE"]
+extraLookupMigrations = ["DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_station_lookup' AND conrelid = 'public.station_lookup'::regclass) THEN ALTER TABLE public.station_lookup ADD CONSTRAINT fk_station_lookup FOREIGN KEY (info_station_id, info_reported, status_last_reported) REFERENCES public.station_status (info_station_id, info_reported, last_reported) ON UPDATE CASCADE; END IF; END $$"]
