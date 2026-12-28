@@ -41,7 +41,6 @@ testParse (_ :: a) bs = do
 buildTestCase :: FromJSON a => a -> String -> IO ()
 buildTestCase (_ :: a) file = testParse (undefined :: a) (Maybe.fromMaybe "" $ lookupJson file)
 
--- | Assert that a malformed payload returns a parse error instead of an exception.
 assertDecodeLeft :: forall a. (FromJSON a, Show a) => a -> BL.ByteString -> Assertion
 assertDecodeLeft (_ :: a) raw =
   case eitherDecode raw :: Either String a of
