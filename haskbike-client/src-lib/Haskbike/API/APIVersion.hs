@@ -8,6 +8,7 @@ module Haskbike.API.APIVersion
 
 import           Data.Aeson
 import qualified Data.Text            as T
+import           Text.Read            ( readMaybe )
 
 import           GHC.Generics
 
@@ -32,7 +33,7 @@ instance ToJSON APIVersion where
 
 instance FromJSON APIVersion where
   parseJSON = withObject "APIVersion" $ \v -> APIVersion
-    <$> fmap read (v .: "version")
+    <$> (v .: "version" >>= maybe (fail "Invalid APIVersion version") pure . readMaybe)
     <*> v .:  "url"
 
 instance HasDataField [APIVersion] where

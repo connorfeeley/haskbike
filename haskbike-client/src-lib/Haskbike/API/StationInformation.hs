@@ -26,6 +26,7 @@ import qualified Data.Text            as T
 import qualified Data.Text            as Text
 
 import           GHC.Generics
+import           Text.Read            ( readMaybe )
 
 import           Haskbike.API.Classes
 
@@ -187,12 +188,12 @@ instance ToJSON StationInformation where
 
 instance FromJSON StationInformation where
   parseJSON = withObject "StationInformation" $ \v -> StationInformation
-    <$> fmap read (v .: "station_id")
+    <$> (v .: "station_id" >>= maybe (fail "Invalid station_id") pure . readMaybe)
     <*> v .:  "name"
     <*> (join <$> v .:? "physical_configuration")
     <*> v .:  "lat"
     <*> v .:  "lon"
-    <*> v .:  "altitude"
+    <*> v .:? "altitude"
     <*> v .:? "address"
     <*> v .:  "capacity"
     <*> v .:  "is_charging_station"

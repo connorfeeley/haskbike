@@ -40,6 +40,7 @@ import           Data.Time
 import           Data.Time.Extras
 
 import           GHC.Generics             ( Generic )
+import           Text.Read                ( readMaybe )
 
 import           Haskbike.API.Classes
 import           Haskbike.API.VehicleType
@@ -128,7 +129,7 @@ instance ToJSON StationStatus where
 
 instance FromJSON StationStatus where
   parseJSON = withObject "StationStatus" $ \v -> StationStatus
-    <$> fmap read (v .: "station_id")
+    <$> (v .: "station_id" >>= maybe (fail "Invalid station_id") pure . readMaybe)
     <*> v .: "num_bikes_available"
     <*> v .: "num_bikes_disabled"
     <*> v .: "num_docks_available"
