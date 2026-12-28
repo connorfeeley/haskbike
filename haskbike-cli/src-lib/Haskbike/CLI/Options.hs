@@ -16,6 +16,8 @@ module Haskbike.CLI.Options
      , parseOptions
      ) where
 
+import qualified Data.Text                     as T
+
 import           Haskbike.CLI.Options.Command
 import           Haskbike.CLI.Options.Database
 import           Haskbike.CLI.Options.Debug
@@ -25,6 +27,7 @@ import           Haskbike.CLI.Options.Query
 import           Haskbike.CLI.Options.Replay
 import           Haskbike.CLI.Options.Server
 import           Haskbike.Database.Utils
+import           Haskbike.Version
 
 import           Options.Applicative
 
@@ -33,8 +36,7 @@ import           Prelude                       hiding ( log )
 
 -- | Top-level options.
 data Options where
-  Options :: { optVersion         :: !Bool   -- ^ Flag for version (derived from cabal file and git revision).
-             , optCommand         :: !Command
+  Options :: { optCommand         :: !Command
              , optVerbose         :: ![Bool] -- ^ Verbosity flags.
              , optLogDatabase     :: !Bool   -- ^ If database queries should be logged.
              , optLogRichOutput   :: !Bool   -- ^ If log output should use rich messages.
@@ -47,8 +49,7 @@ data Options where
 -- | Parser for 'Options'.
 parseOptions :: Parser Options
 parseOptions = Options
-  <$> versionFlag
-  <*> commandParser
+  <$> commandParser
   -- Support multiple verbosity flags.
   <*> many verboseFlag
   <*> logDatabase
@@ -64,11 +65,13 @@ parseOptions = Options
       ( long "enable-migrations"
      <> showDefault
      <> help "Perform database migrations." )
+  <**> versionOption
   where
-    versionFlag = switch
+    versionOption = infoOption (T.unpack versionText)
                  (long "version"
                <> short 'V'
                <> help "Print version (from cabal file and git revision).")
+    versionText = "Version: " <> getCabalVersion <> "\nGit revision: " <> getGitVersion
     verboseFlag = flag' True -- Active when flag is present.
                  (long "verbose"
                <> short 'v'
