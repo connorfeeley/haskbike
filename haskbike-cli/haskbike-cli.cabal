@@ -203,6 +203,7 @@ test-suite haskbike-cli-test
 
     other-modules:  TestPoll
                   , TestReplay
+                  , TestVersion
                   , Paths_haskbike_cli
 
     autogen-modules: Paths_haskbike_cli
