@@ -104,6 +104,9 @@
                   # Replace Version.hs with a generated one, since it requires access to the git directory
                   # to determine the version.
                   (pkgs.haskell.lib.compose.overrideCabal (o: {
+                    preCheck = o.preCheck or "" + ''
+                      export HASKBIKE_STATIC_FILES=${./static-files}
+                    '';
                     postInstall = o.postInstall or "" + ''
                       mkdir -p $out/share/haskbike/www/static
                       cp -r ${./static-files}/* $out/share/haskbike/www/static/

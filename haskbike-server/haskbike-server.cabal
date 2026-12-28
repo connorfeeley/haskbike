@@ -230,11 +230,16 @@ test-suite haskbike-server-test
     build-depends:    base
                     , aeson
                     , beam-core
+                    , bytestring
+                    , crypton
+                    , directory
                     , effectful
+                    , filepath
                     , haskbike-client
                     , haskbike-database
                     , haskbike-server
                     , lucid
+                    , memory
                     , servant
                     , tasty
                     , tasty-hunit
