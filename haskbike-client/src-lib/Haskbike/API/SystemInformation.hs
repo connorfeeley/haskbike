@@ -14,6 +14,8 @@ import           GHC.Generics         ( Generic )
 
 import           Haskbike.API.Classes
 
+import           Text.Read            ( readMaybe )
+
 -- * Count of bikes by type.
 data SystemInformationVehicleCount where
   SystemInformationVehicleCount :: { sysInfMechanicalCount :: Int
@@ -76,8 +78,8 @@ instance FromJSON SystemInformation where
     buildNumber          <- o .: "build_number"
     buildVersion         <- o .: "build_version"
     language             <- o .: "language"
-    mobileHeadVersion    <- read <$> (o .: "mobile_head_version")
-    mobileMinSuppVersion <- read <$> (o .: "mobile_minimum_supported_version")
+    mobileHeadVersion    <- o .: "mobile_head_version" >>= maybe (fail "Invalid mobile_head_version") pure . readMaybe
+    mobileMinSuppVersion <- o .: "mobile_minimum_supported_version" >>= maybe (fail "Invalid mobile_minimum_supported_version") pure . readMaybe
     name                 <- o .: "name"
     sysId                <- o .: "system_id"
     timeZone             <- o .: "timezone"

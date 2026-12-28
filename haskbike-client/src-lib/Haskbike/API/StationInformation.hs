@@ -29,6 +29,8 @@ import           GHC.Generics
 
 import           Haskbike.API.Classes
 
+import           Text.Read            ( readMaybe )
+
 
 -- | Enumeration representing a BikeShare station physical configuration.
 data PhysicalConfiguration where
@@ -187,12 +189,12 @@ instance ToJSON StationInformation where
 
 instance FromJSON StationInformation where
   parseJSON = withObject "StationInformation" $ \v -> StationInformation
-    <$> fmap read (v .: "station_id")
+    <$> (v .: "station_id" >>= maybe (fail "Invalid station_id") pure . readMaybe)
     <*> v .:  "name"
     <*> (join <$> v .:? "physical_configuration")
     <*> v .:  "lat"
     <*> v .:  "lon"
-    <*> v .:  "altitude"
+    <*> v .:? "altitude"
     <*> v .:? "address"
     <*> v .:  "capacity"
     <*> v .:  "is_charging_station"

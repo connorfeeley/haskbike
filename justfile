@@ -232,7 +232,7 @@ bench-server:
 # Correlate a bench-results/<timestamp> directory: pair k6 latency tags with
 # pg_stat_statements deltas to produce a single per-endpoint summary table.
 bench-correlate RUN_DIR:
-    python3 scripts/correlate-bench.py {{ RUN_DIR }}
+    python3 scripts/correlate-bench.py "{{ RUN_DIR }}"
 
 poll *ARGS:
     #!/usr/bin/env bash
@@ -245,14 +245,14 @@ reset *ARGS:
     set -eo pipefail
     {{ _load_env }}
     {{ just_executable() }} --justfile "{{ justfile() }}" _guard-not-prod
-    {{ CABAL }} run haskbike-cli -- --plain reset --reset-only -v --log-database {{ ARGS }}
+    {{ CABAL }} run haskbike-cli -- --plain -v --log-database database reset --reset-only {{ ARGS }}
 
 migrate *ARGS:
     #!/usr/bin/env bash
     set -eo pipefail
     {{ _load_env }}
     {{ just_executable() }} --justfile "{{ justfile() }}" _guard-not-prod
-    {{ CABAL }} run haskbike-cli -- --plain -v --log-database database migrate
+    {{ CABAL }} run haskbike-cli -- --plain -v --log-database database migrate {{ ARGS }}
 
 # Pre-fill the station_occupancy cache for canonical rolling windows
 # anchored at the current UTC time, floored to the cache bucket boundary.
@@ -303,7 +303,7 @@ build-clang:
     {{ CABAL }} build
 
 build *ARGS:
-    {{ CABAL }} build {{ ARGS }}
+    {{ CABAL }} build {{ if ARGS == "" { "all" } else { ARGS } }}
 
 clean *ARGS:
     {{ CABAL }} clean {{ ARGS }}

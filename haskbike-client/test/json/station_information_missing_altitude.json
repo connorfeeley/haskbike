@@ -1,0 +1,26 @@
+{
+  "last_updated": 1694211235,
+  "ttl": 10,
+  "data": {
+    "stations": [
+      {
+        "station_id": "7794",
+        "name": "York St / Harbour St (Love Park)",
+        "physical_configuration": "REGULAR",
+        "lat": 43.64101663053319,
+        "lon": -79.38035903750381,
+        "address": "York St / Harbour St (Love Park)",
+        "capacity": 16,
+        "is_charging_station": false,
+        "is_virtual_station": false,
+        "groups": [],
+        "obcn": "96 Queens Quay W",
+        "nearby_distance": 350.0,
+        "_bluetooth_id": "",
+        "_ride_code_support": true,
+        "rental_uris": {}
+      }
+    ]
+  },
+  "version": "2.3"
+}

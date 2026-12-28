@@ -13,6 +13,8 @@ import           GHC.Generics
 
 import           Haskbike.API.Classes ( HasDataField (..) )
 
+import           Text.Read            ( readMaybe )
+
 
 -- | Data type for core response object of 'versions' API.
 data APIVersion where
@@ -32,7 +34,7 @@ instance ToJSON APIVersion where
 
 instance FromJSON APIVersion where
   parseJSON = withObject "APIVersion" $ \v -> APIVersion
-    <$> fmap read (v .: "version")
+    <$> (v .: "version" >>= maybe (fail "Invalid APIVersion version") pure . readMaybe)
     <*> v .:  "url"
 
 instance HasDataField [APIVersion] where
