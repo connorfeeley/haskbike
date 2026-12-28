@@ -24,7 +24,9 @@ module Haskbike.Database.Operations
      , insertStationStatus
      , insertStationStatusAsOf
      , insertStationStatusAsOfPg
+     , insertStationStatusPg
      , insertSystemInformation
+     , insertSystemInformationIdempotentPg
      , insertSystemInformationPg
      , lockTableAndSleep
      , queryCurrentSystemStatusSnapshot
@@ -40,6 +42,7 @@ module Haskbike.Database.Operations
      , queryStationStatusLatest
      , querySystemStatusAtRange
      , queryTableNonEmpty
+     , queryTableNonEmptyPg
      , queryTableSize
      , sleepDatabaseFor
      ) where
@@ -311,41 +314,52 @@ Insert station statuses into the database.
 insertStationStatus :: Database :> es
                     => [AT.StationStatus] -- ^ List of 'AT.StationStatus' from the API response.
                     -> Eff es [StationStatus]
-insertStationStatus [] = pure []
-insertStationStatus apiStatus =
-  withPostgresTransaction $ do
-    -- Fetch only (station_id, reported) for active station_information rows instead of all 21 columns.
-    let stationIds :: [Int32] = map (fromIntegral . AT._statusStationId) apiStatus
-    activeKeys :: [(Int32, UTCTime)] <- runSelectReturningList $ select $ do
-      inf <- all_ (bikeshareDb ^. bikeshareStationInformation)
-      guard_ (_infoActive inf ==. val_ True &&. _infoStationId inf `in_` map val_ stationIds)
-      pure (_infoStationId inf, _infoReported inf)
+insertStationStatus = withPostgresTransaction . insertStationStatusPg
 
-    let infoMap :: IntMap.IntMap (Int32, UTCTime) =
-          IntMap.fromList [ (fromIntegral sid, (sid, rep)) | (sid, rep) <- activeKeys ]
-    let statusWithInfo :: [((Int32, UTCTime), AT.StationStatus)] = mapMaybe (lookupInfoId infoMap) apiStatus
+-- | 'Pg' core of 'insertStationStatus' that advances 'station_lookup' only forward.
+insertStationStatusPg :: [AT.StationStatus] -- ^ List of 'AT.StationStatus' from the API response.
+                      -> Pg [StationStatus]
+insertStationStatusPg [] = pure []
+insertStationStatusPg apiStatus = do
+  -- Fetch only (station_id, reported) for active station_information rows instead of all 21 columns.
+  let stationIds :: [Int32] = map (fromIntegral . AT._statusStationId) apiStatus
+  activeKeys :: [(Int32, UTCTime)] <- runSelectReturningList $ select $ do
+    inf <- all_ (bikeshareDb ^. bikeshareStationInformation)
+    guard_ (_infoActive inf ==. val_ True &&. _infoStationId inf `in_` map val_ stationIds)
+    pure (_infoStationId inf, _infoReported inf)
 
-    if null statusWithInfo
-    then pure []
+  let infoMap :: IntMap.IntMap (Int32, UTCTime) =
+        IntMap.fromList [ (fromIntegral sid, (sid, rep)) | (sid, rep) <- activeKeys ]
+  let statusWithInfo :: [((Int32, UTCTime), AT.StationStatus)] = mapMaybe (lookupInfoId infoMap) apiStatus
+
+  if null statusWithInfo
+  then pure []
+  else do
+    status <- runInsertReturningList $
+              insertOnConflict (bikeshareDb ^. bikeshareStationStatus)
+              (insertExpressions
+               (mapMaybe (\((sid, rep), sta) -> fromJSONToBeamStationStatus (StationInformationId sid rep) sta) statusWithInfo)
+              ) (conflictingFields primaryKey) onConflictDoNothing
+
+    let latestPerStation = dedupLatestStatusByStation status
+    if null latestPerStation
+    then pure status
     else do
-      status <- runInsertReturningList $
-                insertOnConflict (bikeshareDb ^. bikeshareStationStatus)
-                (insertExpressions
-                 (mapMaybe (\((sid, rep), sta) -> fromJSONToBeamStationStatus (StationInformationId sid rep) sta) statusWithInfo)
-                ) (conflictingFields primaryKey) onConflictDoNothing
-
-      let latestPerStation = dedupLatestStatusByStation status
-      if null latestPerStation
-      then pure status
-      else do
-        runInsert $
-          insertOnConflict (bikeshareDb ^. bikeshareStationLookup)
-          (insertExpressions $
-           map (\ss -> StationLookup (val_ $ StationStatusId (ss ^. statusInfoId) (ss ^. statusLastReported)))
-           latestPerStation
-          ) (conflictingFields (_unInformationStationId . _unStatusStationId . _stnLookup)) onConflictUpdateAll
-        pure status
+      runInsert $
+        insertOnConflict (bikeshareDb ^. bikeshareStationLookup)
+        (insertExpressions $
+         map (\ss -> StationLookup (val_ $ StationStatusId (ss ^. statusInfoId) (ss ^. statusLastReported)))
+         latestPerStation
+        ) (conflictingFields (_unInformationStationId . _unStatusStationId . _stnLookup))
+          advanceLookupForward
+      pure status
   where
+    advanceLookupForward =
+      onConflictUpdateSetWhere
+        (\current excluded ->
+           ((_unInformationReported . _unStatusStationId . _stnLookup) current <-. (_unInformationReported . _unStatusStationId . _stnLookup) excluded)
+           <> ((_unStatusLastReported . _stnLookup) current <-. (_unStatusLastReported . _stnLookup) excluded))
+        (\current excluded -> current_ ((_unStatusLastReported . _stnLookup) current) <. (_unStatusLastReported . _stnLookup) excluded)
     lookupInfoId infoMap status =
       case IntMap.lookup (AT._statusStationId status) infoMap of
         Nothing  -> Nothing
@@ -531,8 +545,14 @@ queryStationStatusLatest station_id = withPostgres $ do
 queryTableNonEmpty :: (Database :> es, Beamable table, Beam.Database Postgres db)
                    => Getting (DatabaseEntity Postgres db (TableEntity table)) (DatabaseSettings Postgres BikeshareDb) (DatabaseEntity Postgres db (TableEntity table))
                    -> Eff es Bool
-queryTableNonEmpty table = do
-  mRow :: Maybe Int32 <- withPostgres $ runSelectReturningOne $ select $ limit_ 1 $ do
+queryTableNonEmpty = withPostgres . queryTableNonEmptyPg
+
+-- | 'Pg' core of 'queryTableNonEmpty'.
+queryTableNonEmptyPg :: (Beamable table, Beam.Database Postgres db)
+                     => Getting (DatabaseEntity Postgres db (TableEntity table)) (DatabaseSettings Postgres BikeshareDb) (DatabaseEntity Postgres db (TableEntity table))
+                     -> Pg Bool
+queryTableNonEmptyPg table = do
+  mRow :: Maybe Int32 <- runSelectReturningOne $ select $ limit_ 1 $ do
     _ <- all_ (bikeshareDb ^. table)
     pure (as_ @Int32 (val_ (1 :: Int32)))
   pure (isJust mRow)
@@ -585,21 +605,20 @@ insertSystemInformation :: Database :> es
                         -- ^ List of 'SystemInformation' from the API response.
                         -> Eff es ([SystemInformation], [SystemInformationCount])
                         -- ^ List of 'SystemInformation' that where inserted.
-insertSystemInformation reported inf = do
-  insertedInfo <- withPostgres $ runInsertReturningList $
-    insert (bikeshareDb ^. bikeshareSystemInformation)
-    (insertExpressions [fromJSONToBeamSystemInformation reported inf])
-  insertedInfoCount <- withPostgres $ runInsertReturningList $
-    insert (bikeshareDb ^. bikeshareSystemInformationCount)
-    (insertExpressions [fromJSONToBeamSystemInformationCount reported inf])
-  pure (insertedInfo, insertedInfoCount)
+insertSystemInformation reported inf =
+  withPostgresTransaction $ do
+    insertedInfo <- runInsertReturningList $
+      insert (bikeshareDb ^. bikeshareSystemInformation)
+      (insertExpressions [fromJSONToBeamSystemInformation reported inf])
+    insertedInfoCount <- runInsertReturningList $
+      insert (bikeshareDb ^. bikeshareSystemInformationCount)
+      (insertExpressions [fromJSONToBeamSystemInformationCount reported inf])
+    pure (insertedInfo, insertedInfoCount)
 
 {- | 'Pg' core combining the two inserts 'insertSystemInformation' performs (system_information,
 then system_information_count) into one action, for callers - such as the replay path - that need
 to run it as part of a larger transaction rather than its own standalone transaction. The returned
-count is the sum of rows inserted across /both/ tables; this is deliberately wider than the
-'Haskbike.API.APIEntity.APIPersistable' @insertAPI@ instance for @SystemInformationCountT@, whose
-count covers only the count-table insert.
+count is the sum of rows inserted across /both/ tables.
 -}
 insertSystemInformationPg :: UTCTime
                           -- ^ Time at which the system information was reported.
@@ -615,6 +634,19 @@ insertSystemInformationPg reported inf = do
     insert (bikeshareDb ^. bikeshareSystemInformationCount)
     (insertExpressions [fromJSONToBeamSystemInformationCount reported inf])
   pure (length insertedInfo + length insertedInfoCount)
+
+-- | Insert system information only if no row with the same @reported@ timestamp exists.
+insertSystemInformationIdempotentPg :: UTCTime
+                                    -> AT.SystemInformation
+                                    -> Pg Int
+insertSystemInformationIdempotentPg reported inf = do
+  existing :: Maybe Int32 <- runSelectReturningOne $ select $ limit_ 1 $ do
+    cnt <- all_ (bikeshareDb ^. bikeshareSystemInformationCount)
+    guard_ (_sysInfKeyReported (_sysInfCntKey cnt) ==. val_ reported)
+    pure (as_ @Int32 (val_ (1 :: Int32)))
+  if isJust existing
+  then pure 0
+  else insertSystemInformationPg reported inf
 
 -- | Sleep the database for a given number of seconds.
 sleepDatabaseFor :: Database :> es => Int -> Eff es ()
