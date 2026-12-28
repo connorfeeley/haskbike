@@ -16,7 +16,7 @@ import           Haskbike.Server.Page.Utils     ( makeHeadElements )
 
 import           Lucid                          ( Html, renderText )
 
-import           System.Directory               ( doesFileExist, getCurrentDirectory )
+import           System.Directory               ( doesDirectoryExist, doesFileExist, getCurrentDirectory )
 import           System.Environment             ( lookupEnv )
 import           System.FilePath                ( takeDirectory, (</>) )
 
@@ -29,6 +29,8 @@ tests = testGroup "ExternalAssets"
   [ goatCounterAssetsTests
   , goatCounterHeadTests
   , htmxVendoredAssetsTests
+  , htmxHeadTests
+  , staticFilesRootTests
   ]
 
 
@@ -41,9 +43,9 @@ expectedGoatCounterIntegrity = "sha384-ibA+WLRCY3W4rrf/Qi6Z02iu3FWDJOW41oKXAKzGU
 renderHead :: ExternalAssetLocation -> T.Text
 renderHead location = LT.toStrict (renderText (makeHeadElements location "/static" :: Html ()))
 
-goatCounterScriptAttrs :: T.Text -> Maybe T.Text
-goatCounterScriptAttrs html =
-  case filter ("count.js" `T.isInfixOf`)
+scriptAttrsBySrc :: T.Text -> T.Text -> Maybe T.Text
+scriptAttrsBySrc src html =
+  case filter (("src=\"" <> src <> "\"") `T.isInfixOf`)
          . map (T.takeWhile (/= '>'))
          . drop 1
          . T.splitOn "<script"
@@ -80,14 +82,14 @@ goatCounterAssetsTests = testGroup "GoatCounter external assets"
 goatCounterHeadTests :: TestTree
 goatCounterHeadTests = testGroup "GoatCounter head rendering"
   [ testCase "CDN head renders the floating script without an integrity attribute" $ do
-      case goatCounterScriptAttrs (renderHead ExternalAssetCDN) of
+      case scriptAttrsBySrc goatCounterCdnUrl (renderHead ExternalAssetCDN) of
         Nothing -> assertFailure "Expected exactly one GoatCounter script tag in CDN head"
         Just attrs -> do
           assertContains ("src=\"" <> goatCounterCdnUrl <> "\"") attrs
           assertNotContains "integrity=" attrs
 
   , testCase "vendored head renders /static/count.js with the expected integrity attribute" $ do
-      case goatCounterScriptAttrs (renderHead (ExternalAssetVendored staticApiLink)) of
+      case scriptAttrsBySrc goatCounterVendoredUrl (renderHead (ExternalAssetVendored staticApiLink)) of
         Nothing -> assertFailure "Expected exactly one GoatCounter script tag in vendored head"
         Just attrs -> do
           assertContains ("src=\"" <> goatCounterVendoredUrl <> "\"") attrs
@@ -95,26 +97,30 @@ goatCounterHeadTests = testGroup "GoatCounter head rendering"
   ]
 
 
+resolveStaticFilesRoot :: Maybe FilePath -> IO FilePath -> IO FilePath
+resolveStaticFilesRoot (Just root) _ | not (null root) = pure root
+resolveStaticFilesRoot _ discover = discover
+
+
 staticFilesRoot :: IO FilePath
 staticFilesRoot = do
   configured <- lookupEnv "HASKBIKE_STATIC_FILES"
-  case configured of
-    Just root -> pure root
-    Nothing   -> findStaticFilesRoot =<< getCurrentDirectory
+  resolveStaticFilesRoot configured (findStaticFilesRoot =<< getCurrentDirectory)
+
 
 findStaticFilesRoot :: FilePath -> IO FilePath
 findStaticFilesRoot startDir = go startDir
   where
     go directory = do
       let candidate = directory </> "static-files"
-      exists <- doesFileExist (candidate </> "js" </> "htmx" </> "htmx.min.js")
+      exists <- doesDirectoryExist candidate
       if exists
         then pure candidate
         else do
           let parent = takeDirectory directory
           atRepoRoot <- doesFileExist (directory </> "cabal.project")
           if parent == directory || atRepoRoot
-            then ioError (userError ("Could not find static-files/js/htmx/htmx.min.js from " <> startDir))
+            then ioError (userError ("Could not find static-files directory from " <> startDir))
             else go parent
 
 sha384Integrity :: FilePath -> IO T.Text
@@ -152,4 +158,48 @@ htmxVendoredAssetsTests = testGroup "HTMX vendored external assets"
       assertVendoredIntegrityMatchesFile
         (getAssetUrl @HTMXExtClientSideTemplates location)
         (getAssetIntegrity @HTMXExtClientSideTemplates location)
+  ]
+
+
+assertRenderedScriptIntegrity :: ExternalAssetLocation -> T.Text -> T.Text -> Assertion
+assertRenderedScriptIntegrity location url expectedIntegrity = do
+  let html = renderHead location
+  case scriptAttrsBySrc url html of
+    Nothing -> assertFailure ("Expected exactly one script tag for " <> T.unpack url <> " in head:\n" <> T.unpack html)
+    Just attrs -> assertContains ("integrity=\"" <> expectedIntegrity <> "\"") attrs
+
+
+htmxHeadTests :: TestTree
+htmxHeadTests = testGroup "HTMX head rendering"
+  [ testCase "vendored HTMX script tag carries the served file's integrity" $ do
+      let location = ExternalAssetVendored staticApiLink
+          url = getAssetUrl @HTMX location
+      root <- staticFilesRoot
+      path <- vendoredStaticPath root url
+      expected <- sha384Integrity path
+      assertRenderedScriptIntegrity location url expected
+
+  , testCase "vendored client-side-templates script tag carries the served file's integrity" $ do
+      let location = ExternalAssetVendored staticApiLink
+          url = getAssetUrl @HTMXExtClientSideTemplates location
+      root <- staticFilesRoot
+      path <- vendoredStaticPath root url
+      expected <- sha384Integrity path
+      assertRenderedScriptIntegrity location url expected
+  ]
+
+
+staticFilesRootTests :: TestTree
+staticFilesRootTests = testGroup "Static files root selection"
+  [ testCase "empty HASKBIKE_STATIC_FILES falls back to repository discovery" $ do
+      fromEmpty <- resolveStaticFilesRoot (Just "") (pure "/repo/static-files")
+      fromEmpty @?= "/repo/static-files"
+      fromUnset <- resolveStaticFilesRoot Nothing (pure "/repo/static-files")
+      fromUnset @?= "/repo/static-files"
+
+  , testCase "non-empty HASKBIKE_STATIC_FILES bypasses repository discovery" $ do
+      configured <- resolveStaticFilesRoot
+        (Just "/configured/static-files")
+        (ioError (userError "repository discovery should not run"))
+      configured @?= "/configured/static-files"
   ]
