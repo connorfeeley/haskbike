@@ -194,13 +194,14 @@ def main(argv: List[str]) -> int:
     for scenario in SCENARIOS:
         ndjson = run_dir / f"{scenario}.ndjson"
         after_csv = run_dir / f"pg_stat_statements.after_{scenario}.csv"
+        after = load_pg_stats(after_csv) if after_csv.exists() else None
         if not ndjson.exists():
             print(f"=== {scenario} ===  (skipped: missing {ndjson.name})")
             print()
+            prev = after
             continue
         endpoint_summary = aggregate_k6_ndjson(ndjson)
-        after = load_pg_stats(after_csv)
-        deltas = diff_pg_stats(prev, after) if after else []
+        deltas = diff_pg_stats(prev, after) if prev is not None and after is not None else []
 
         print(f"=== {scenario} ===")
         print("Per-endpoint HTTP latency (k6):")
@@ -210,8 +211,7 @@ def main(argv: List[str]) -> int:
         print(render_pg_table(deltas), end="")
         print()
 
-        if after:
-            prev = after
+        prev = after
     return 0
 
 

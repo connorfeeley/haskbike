@@ -232,7 +232,7 @@ bench-server:
 # Correlate a bench-results/<timestamp> directory: pair k6 latency tags with
 # pg_stat_statements deltas to produce a single per-endpoint summary table.
 bench-correlate RUN_DIR:
-    python3 scripts/correlate-bench.py {{ RUN_DIR }}
+    python3 scripts/correlate-bench.py "{{ RUN_DIR }}"
 
 poll *ARGS:
     #!/usr/bin/env bash
@@ -303,7 +303,7 @@ build-clang:
     {{ CABAL }} build
 
 build *ARGS:
-    {{ CABAL }} build all {{ ARGS }}
+    {{ CABAL }} build {{ if ARGS == "" { "all" } else { ARGS } }}
 
 clean *ARGS:
     {{ CABAL }} clean {{ ARGS }}
