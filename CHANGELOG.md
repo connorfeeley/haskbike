@@ -266,3 +266,20 @@
 * Packaging
   * Advance the minor version for the public modules and exported functions added since 5.1.0.
   * Include the same application changes as 5.1.1.
+
+## 6.0.0 -- 2026-12-28
+
+* CLI
+  * Buffer polled responses in a persistent writer queue so polling continues through database outages and retries writes when the database recovers.
+  * Add `Haskbike.CLI.Poll.Writer`, expose the polling endpoint specifications and outcomes, and expand `TestPoll` coverage.
+  * Remove the unused `Haskbike.API.APIEntity` module and the legacy `makePollThreadPair` helper.
+* Database
+  * Add `Haskbike.Database.Error` to classify transient and permanent PostgreSQL failures and decide when to purge the connection pool.
+  * Add `Pg` cores for station status, table checks, and query logs, plus idempotent `Pg` inserts for system information and query logs.
+  * Add a bounded connection timeout with TCP keepalives, configurable through `HASKBIKE_PG_CONNECT_TIMEOUT`.
+  * Roll back transactions safely when the connection drops, and purge pooled connections when a transient failure invalidates them.
+* CI and licensing
+  * Scope workflow permissions, use per-workflow concurrency, and pin GitHub Actions to commit SHAs.
+  * Attribute the `bench/` scripts under `BSD-3-Clause` in `.reuse/dep5`.
+* Packaging
+  * Advance the major version for the breaking removal of `Haskbike.API.APIEntity` and the legacy poller helper.
