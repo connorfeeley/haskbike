@@ -6,16 +6,14 @@
 module Haskbike.CLI.Poll.Utils
      ( ResponseValid (..)
      , logBraces
-     , persistQueryLog
+     , mkQueryFailure
      , processWrapper
      ) where
 
-import           Control.Exception                      ( throw )
-
 import           Data.Aeson
-import           Data.Maybe                             ( fromMaybe )
-import           Data.String                            ( IsString )
-import qualified Data.Text                              as T
+import           Data.Maybe                         ( fromMaybe )
+import           Data.String                        ( IsString )
+import qualified Data.Text                          as T
 import           Data.Time
 import           Data.Time.Extras
 
@@ -23,10 +21,8 @@ import           Effectful
 
 import           Haskbike.API.ResponseWrapper
 import           Haskbike.Database.EndpointQueried
-import           Haskbike.Database.Operations.QueryLogs ( insertQueryLog )
 import           Haskbike.Database.Tables.QueryLogs
-import           Haskbike.Effects.Database              ( Database )
-import           Haskbike.Effects.Log                   ( Log, logDebug, logException )
+import           Haskbike.Effects.Log               ( Log, logDebug )
 
 import           Servant.Client
 
@@ -69,20 +65,12 @@ logBraces :: (Semigroup a, IsString a) => a -> a
 logBraces txt = "[" <> txt <> "]"
 
 
--- * Functions for handling and inserting the appropriate query log records.
-
--- | Handle the response from the API and insert the appropriate query log record.
-persistQueryLog :: (Database :> es, Log :> es, IOE :> es)
-                => EndpointQueried -> Either ClientError (ResponseWrapper apiType) -> Eff es [QueryLog]
-persistQueryLog ep (Right resp) = insertQueryLog (QuerySuccess (_respLastUpdated resp) ep)
-persistQueryLog ep (Left err) = do
-  curTime <- liftIO getCurrentTime
-  logException err
-  insertQueryLog $ QueryFailure curTime ep (errTxt err) jsonForDecodeFailure
-  pure $ throw err
-  where
-    errTxt = T.pack . errToQueryLog
-    jsonForDecodeFailure = maybeDecodeFailure err
+-- | Build the query log record for a failed API client request. @error_json@ is populated
+-- only when a 'DecodeFailure' carried a body that decodes as JSON, so the replay path can
+-- re-decode it; every other failure stores JSON @null@.
+mkQueryFailure :: UTCTime -> EndpointQueried -> ClientError -> QueryResult
+mkQueryFailure curTime ep err =
+  QueryFailure curTime ep (T.pack (errToQueryLog err)) (maybeDecodeFailure err)
 
 errToQueryLog :: ClientError -> String
 errToQueryLog (FailureResponse          req resp)       = "Failure response: "          <> show req <> " " <> show resp

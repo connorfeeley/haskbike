@@ -1,36 +1,97 @@
-{-# LANGUAGE AllowAmbiguousTypes   #-}
-{-# LANGUAGE PartialTypeSignatures #-}
--- | Poll the API for status updates, inserting results in database as needed.
+-- | Poll the API for status updates, queueing results for the database writer.
 module Haskbike.CLI.Poll
-     ( dispatchPoll
-     , makePollThreadPair
+     ( EndpointSpec (..)
+     , PollStepOutcome (..)
+     , PolledEndpoint (..)
+     , dispatchPoll
      , pollClient
+     , pollClientWithPolicy
+     , pollEndpoint
+     , pollEndpointOnce
+     , polledEndpoints
+     , stationInfoSpec
+     , stationStatusSpec
+     , systemInfoSpec
      ) where
 
-import           Control.Exception                 ( throw )
-import           Control.Monad                     ( forever, void )
+import           Control.Concurrent                 ( threadDelay )
+import           Control.Monad                      ( void )
 
-import qualified Data.Text                         as T
+import qualified Data.Text                          as T
+import           Data.Time                          ( getCurrentTime )
+import           Data.Time.Extras                   ( utcToPosix )
 
 import           Effectful
-import           Effectful.Concurrent.Async        ( Async, Concurrent, async, waitAnyCancel )
+import           Effectful.Concurrent.Async         ( Async, Concurrent, wait, waitAnyCatchSTM, withAsync )
+import           Effectful.Concurrent.STM           ( STM, atomically, orElse, retry )
 
-import           Haskbike.API.APIEntity
-import qualified Haskbike.API.Client               as C
-import           Haskbike.API.ResponseWrapper
-import           Haskbike.CLI.Options              ( PollOptions (..), PopulateStatusChangesOpt (..) )
-import           Haskbike.Database.BikeShare       ( bikeshareStationStatusChanges )
-import           Haskbike.Database.EndpointQueried
-import           Haskbike.Database.Operations      ( populateChangedStationStatusTable, queryTableNonEmpty )
-import           Haskbike.Effects.Database         ( Database, withPostgres )
-import           Haskbike.Effects.GbfsClient       ( GbfsClient )
-import           Haskbike.Effects.Log              ( Log, logError, logInfo, logWarning )
+import qualified Haskbike.API.Client                as C
+import           Haskbike.API.ClientLifted          ( runQueryM )
+import           Haskbike.API.ResponseWrapper       ( ResponseWrapper (..) )
+import qualified Haskbike.API.StationInformation    as AT
+import qualified Haskbike.API.StationStatus         as AT
+import qualified Haskbike.API.SystemInformation     as AT
+import           Haskbike.CLI.Options               ( PollOptions (..) )
+import           Haskbike.CLI.Poll.Utils            ( ResponseValid (..), logBraces, mkQueryFailure, processWrapper )
+import           Haskbike.CLI.Poll.Writer
+import           Haskbike.Database.EndpointQueried  ( EndpointQueried (..) )
+import           Haskbike.Database.Tables.QueryLogs ( QueryResult (..) )
+import           Haskbike.Effects.Database          ( Database )
+import           Haskbike.Effects.GbfsClient        ( GbfsClient )
+import           Haskbike.Effects.Log               ( Log, logError, logException, logInfo )
 
-import           Prelude                           hiding ( log )
+import           Prelude                            hiding ( log )
 
-import           Servant.Client                    ( ClientM )
+import           Servant.Client                     ( ClientM )
 
-import           UnliftIO                          ( catch, newTBQueueIO, newTVarIO )
+import           UnliftIO                           ( catch, throwIO, timeout )
+
+
+-- | Specification of a polled endpoint and how its responses map into the write buffer.
+data EndpointSpec a = EndpointSpec
+  { esEndpoint    :: EndpointQueried
+  , esFetch       :: ClientM (ResponseWrapper a)
+  , esToWriteItem :: ResponseWrapper a -> WriteItem
+  }
+
+-- | Existential wrapper so all polled endpoints can share one list.
+data PolledEndpoint where
+  PolledEndpoint :: EndpointSpec a -> PolledEndpoint
+
+-- | Outcome of a single poll attempt; carries the recommended sleep in seconds.
+data PollStepOutcome
+  = StepEnqueued !Int
+  | StepStale !Int
+  | StepClientError !Int
+  deriving (Eq, Show)
+
+stationInfoSpec :: EndpointSpec [AT.StationInformation]
+stationInfoSpec = EndpointSpec
+  { esEndpoint    = StationInformationEP
+  , esFetch       = C.stationInformation
+  , esToWriteItem = WriteStationInformation
+  }
+
+stationStatusSpec :: EndpointSpec [AT.StationStatus]
+stationStatusSpec = EndpointSpec
+  { esEndpoint    = StationStatusEP
+  , esFetch       = C.stationStatus
+  , esToWriteItem = WriteStationStatus
+  }
+
+systemInfoSpec :: EndpointSpec AT.SystemInformation
+systemInfoSpec = EndpointSpec
+  { esEndpoint    = SystemInformationEP
+  , esFetch       = C.systemInformation
+  , esToWriteItem = WriteSystemInformation
+  }
+
+polledEndpoints :: [PolledEndpoint]
+polledEndpoints =
+  [ PolledEndpoint stationInfoSpec
+  , PolledEndpoint stationStatusSpec
+  , PolledEndpoint systemInfoSpec
+  ]
 
 
 -- | Dispatch CLI arguments to the poller.
@@ -39,68 +100,95 @@ dispatchPoll :: (Database :> es, GbfsClient :> es, Log :> es, Concurrent :> es, 
              -> Eff es ()
 dispatchPoll opts = pollClient opts `catch` handlePollException
 
-
 -- | Handle a polling exception.
-handlePollException :: Log :> es
+handlePollException :: (Log :> es, IOE :> es)
                     => PollException
                     -> Eff es ()
-handlePollException e = logError ("Poll exception: " <> (T.pack . show) e) >> throw e
+handlePollException e = logError ("Poll exception: " <> T.pack (show e)) >> liftIO (throwIO e)
 
-
-makePollThreadPair :: (APIPersistable apiType dbType, Database :> es, GbfsClient :> es, Log :> es, Concurrent :> es, IOE :> es)
-                   => EndpointQueried -> ClientM (ResponseWrapper apiType) -> Eff es (Async a1, Async a2)
-makePollThreadPair endpoint endpointFn = do
-  lastUpdated  <- liftIO (newTVarIO 0)
-  queue        <- liftIO (newTBQueueIO queueDepth)
-  newInsertThread <- (async . forever) (insertThread endpoint queue)
-  newPollThread   <- (async . forever) (pollThread endpoint endpointFn lastUpdated queue)
-  pure (newInsertThread, newPollThread)
-  where
-    -- Queue depth is set to hold two hours worth of data.
-    queueDepth = 2 * secondsInHour `div` averagePollSeconds
-    secondsInHour = 3600
-    averagePollSeconds = 30
-
+-- | Poll all endpoints using the default buffer policy.
 pollClient :: (Database :> es, GbfsClient :> es, Log :> es, Concurrent :> es, IOE :> es)
            => PollOptions -> Eff es ()
-pollClient pollOptions = do
-  -- Populate status changes table if switch was enabled.
-  void (populateStatusChanges (optPollPopulateStatusChanges pollOptions))
+pollClient pollOptions =
+  pollClientWithPolicy defaultBufferPolicy pollOptions retry
 
+-- | Poll all endpoints until the shutdown signal fires or a worker fails.
+pollClientWithPolicy :: (Database :> es, GbfsClient :> es, Log :> es, Concurrent :> es, IOE :> es)
+                     => BufferPolicy
+                     -> PollOptions
+                     -> STM ()
+                     -> Eff es ()
+pollClientWithPolicy policy pollOptions shutdownSignal = do
+  buf <- newWriteBuffer policy (optPollPopulateStatusChanges pollOptions)
   logInfo "Initializing insertion and polling threads."
-  (insertThreadInfo,    pollThreadInfo)    <- makePollThreadPair StationInformationEP C.stationInformation
-  (insertThreadStatus,  pollThreadStatus)  <- makePollThreadPair StationStatusEP      C.stationStatus
-  (insertThreadSysInfo, pollThreadSysInfo) <- makePollThreadPair SystemInformationEP  C.systemInformation
-  let insertThreads = [ insertThreadInfo, insertThreadStatus, insertThreadSysInfo ]
-  let pollThreads   = [ pollThreadInfo,   pollThreadStatus,   pollThreadSysInfo   ]
+  withAsync (runWriteBuffer buf) $ \writerAsync -> do
+    outcome <- withPollers buf polledEndpoints $ \pollerAsyncs ->
+      atomically $
+        (Left () <$ shutdownSignal)
+          `orElse`
+        (Right <$> waitAnyCatchSTM (writerAsync : pollerAsyncs))
+    case outcome of
+      Left () -> do
+        closeWriteBuffer buf DrainWhileAvailable
+        void $ timeout (bpShutdownDrainMicros policy) (wait writerAsync)
+        logInfo "Polling and insertion threads terminated."
+      Right (_, result) -> case result of
+        Left ex  -> liftIO $ throwIO ex
+        Right () -> pure ()
 
+withPollers :: (GbfsClient :> es, Log :> es, Concurrent :> es, IOE :> es)
+            => WriteBuffer
+            -> [PolledEndpoint]
+            -> ([Async ()] -> Eff es a)
+            -> Eff es a
+withPollers _   [] action = action []
+withPollers buf (PolledEndpoint spec : rest) action =
+  withAsync (pollEndpoint buf spec) $ \pollerAsync ->
+    withPollers buf rest (\restAsyncs -> action (pollerAsync : restAsyncs))
 
-  -- All threads managed by pollClient.
-  let threads = insertThreads ++ pollThreads
+-- | Poll a single endpoint once, enqueueing its response or query log without sleeping.
+pollEndpointOnce :: (GbfsClient :> es, Log :> es, IOE :> es)
+                 => WriteBuffer
+                 -> EndpointSpec a
+                 -> Int
+                 -> Eff es (PollStepOutcome, Int)
+pollEndpointOnce buf spec lastUpdated = do
+  resp <- runQueryM (esFetch spec)
+  case resp of
+    Left clientErr -> do
+      now <- liftIO getCurrentTime
+      logException clientErr
+      enqueueWrite buf (WriteQueryLog (mkQueryFailure now (esEndpoint spec) clientErr))
+      pure (StepClientError 10, lastUpdated)
+    Right wrapper ->
+      processWrapper (esEndpoint spec) wrapper lastUpdated >>= \case
+        StaleResponse delay -> do
+          enqueueWrite buf (WriteQueryLog (QuerySuccess (_respLastUpdated wrapper) (esEndpoint spec)))
+          pure (StepStale (max 1 delay), lastUpdated)
+        ValidResponse valid -> do
+          enqueueWrite buf (esToWriteItem spec valid)
+          let epName = T.pack (show (esEndpoint spec))
+              ttlTxt = T.pack (show (_respTtl valid)) <> "s"
+          logInfo $ logBraces epName <> " Queued records for insertion - sleeping for " <> ttlTxt
+          pure ( StepEnqueued (_respTtl valid)
+               , utcToPosix (_respLastUpdated valid) + _respTtl valid
+               )
 
-  -- Start concurrent operations and wait until any one of them finishes (which should not happen).
-  -- If any thread finishes, we cancel the others as there is an implied dependency between them.
-  _ <- waitAnyCancel threads
+-- | Poll a single endpoint forever, sleeping for the outcome's recommended delay.
+pollEndpoint :: (GbfsClient :> es, Log :> es, IOE :> es)
+             => WriteBuffer -> EndpointSpec a -> Eff es ()
+pollEndpoint buf spec = loop 0
+  where
+    loop lastUpdated = do
+      (outcome, nextLastUpdated) <- pollEndpointOnce buf spec lastUpdated
+      liftIO $ delaySecs (stepDelay outcome)
+      loop nextLastUpdated
 
-  logWarning "Polling and insertion threads terminated."
-  pure ()
+stepDelay :: PollStepOutcome -> Int
+stepDelay = \case
+  StepEnqueued secs   -> max 0 secs
+  StepStale secs      -> max 0 secs
+  StepClientError secs -> max 0 secs
 
--- | Populate the station status changes table from the content of the station status table.
-populateStatusChanges :: (Database :> es, Log :> es)
-                      => PopulateStatusChangesOpt -> Eff es Int
-populateStatusChanges AlwaysPopulate = doPopulateStatusChanges
-populateStatusChanges NeverPopulate  = pure 0
-populateStatusChanges AutoPopulate   = do
-  logInfo "Checking whether station status changes table is populated"
-  -- If the table is empty, populate it (uses EXISTS / LIMIT 1 instead of COUNT(*)).
-  queryTableNonEmpty bikeshareStationStatusChanges >>= \case
-    False -> logInfo "Station status changes table is empty." >> doPopulateStatusChanges
-    True  -> logInfo "Station status changes table is already populated; not populating table." >> pure 1
-
-doPopulateStatusChanges :: (Database :> es, Log :> es)
-                        => Eff es Int
-doPopulateStatusChanges = do
-  logWarning "Populating station status changes table from station status table."
-  statusChanges <- withPostgres populateChangedStationStatusTable
-  logInfo $ "Populated " <> (T.pack . show . length) statusChanges <> " rows in station status changes table."
-  pure (length statusChanges)
+delaySecs :: Int -> IO ()
+delaySecs secs = threadDelay (secs * 1_000_000)

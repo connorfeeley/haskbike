@@ -142,13 +142,12 @@ library
                    , Haskbike.CLI.Options.Command
                    , Haskbike.CLI.Poll
                    , Haskbike.CLI.Poll.Utils
+                   , Haskbike.CLI.Poll.Writer
                    , Haskbike.CLI.Query
                    , Haskbike.CLI.QueryFormat
                    , Haskbike.CLI.Replay
                    , Haskbike.CLI.Server
                    , Haskbike.CLI.Utils
-
-                   , Haskbike.API.APIEntity
 
     -- Modules included in this library but not exported.
     -- other-modules:
@@ -168,12 +167,14 @@ library
                     , attoparsec
                     , boxes
                     , bytestring
+                    , containers
                     , directory
                     , effectful
                     , exceptions
                     , lens
                     , optparse-applicative
                     , resource-pool >= 0.4.0.0
+                    , stm
                     , text
                     , text-show
                     , time
@@ -219,11 +220,19 @@ test-suite haskbike-cli-test
                     , haskbike-database
                     , haskbike-cli
                     , aeson
+                    , containers
+                    , directory
                     , effectful
                     , http-client
                     , http-client-tls
+                    , http-types
                     , optparse-applicative
                     , postgresql-simple
+                    , process
+                    , resource-pool >= 0.4.0.0
+                    , servant-client
+                    , servant-client-core
+                    , stm
                     , tasty
                     , tasty-hunit
                     , text
