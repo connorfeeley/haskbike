@@ -1,5 +1,6 @@
 {-# LANGUAGE AllowAmbiguousTypes   #-}
 {-# LANGUAGE PartialTypeSignatures #-}
+{-# LANGUAGE TypeApplications      #-}
 {-# OPTIONS_GHC -Wno-partial-type-signatures #-}
 
 -- | Expressions regarding query logs.
@@ -8,6 +9,8 @@ module Haskbike.Database.Operations.QueryLogs
      ( decodeJsonError
      , decodeJsonErrors
      , insertQueryLog
+     , insertQueryLogIdempotentPg
+     , insertQueryLogPg
      , latestQueryErrorsE
      , latestQueryErrorsQ
      , markQueryLogReplayedPg
@@ -22,6 +25,7 @@ import           Control.Lens                             hiding ( reuse, (<.) )
 
 import           Data.Aeson
 import           Data.Int                                 ( Int32 )
+import           Data.Maybe                               ( isJust )
 import           Data.Time                                ( UTCTime )
 
 import           Database.Beam                            hiding ( Database )
@@ -42,10 +46,39 @@ import           Prelude                                  hiding ( log )
 
 insertQueryLog :: Database :> es
                => QueryResult -> Eff es [QueryLog]
-insertQueryLog query =
-  withPostgres $ runInsertReturningList $
+insertQueryLog = withPostgres . insertQueryLogPg
+
+-- | 'Pg' core of 'insertQueryLog'.
+insertQueryLogPg :: QueryResult -> Pg [QueryLog]
+insertQueryLogPg query =
+  runInsertReturningList $
   insert (bikeshareDb ^. bikeshareQueryLog)
   (insertExpressions [convertToBeam query])
+
+-- | Insert a query log only if an identical row is not already present.
+insertQueryLogIdempotentPg :: QueryResult -> Pg [QueryLog]
+insertQueryLogIdempotentPg query = do
+  exists <- queryLogExistsPg query
+  if exists
+  then pure []
+  else insertQueryLogPg query
+
+queryLogExistsPg :: QueryResult -> Pg Bool
+queryLogExistsPg query = do
+  mRow :: Maybe Int32 <- runSelectReturningOne $ select $ limit_ 1 $ do
+    q <- all_ (_bikeshareQueryLog bikeshareDb)
+    guard_ $ case query of
+      QuerySuccess t ep ->
+        _queryLogEndpoint q ==. val_ ep &&.
+        _queryLogTime q ==. val_ t &&.
+        _queryLogSuccess q ==. val_ True
+      QueryFailure t ep msg _ ->
+        _queryLogEndpoint q ==. val_ ep &&.
+        _queryLogTime q ==. val_ t &&.
+        _queryLogSuccess q ==. val_ False &&.
+        _queryLogErrMsg q ==. val_ (Just msg)
+    pure (as_ @Int32 (val_ (1 :: Int32)))
+  pure (isJust mRow)
 
 
 latestQueryErrorsE :: be ~ Postgres
@@ -75,7 +108,7 @@ been replayed. Ordered oldest first (@time@, then @id@ to break ties) so that re
 rebuilds station_information history forwards, the same direction the live poller sees it.
 
 Invariant this filter relies on: @error_json@ is only ever non-null for a servant 'DecodeFailure'
-whose response body was itself valid, decodable JSON. Tracing from 'Haskbike.CLI.Poll.Utils.persistQueryLog'
+whose response body was itself valid, decodable JSON. Tracing from 'Haskbike.CLI.Poll.Utils.mkQueryFailure'
 through 'Haskbike.CLI.Poll.Utils.maybeDecodeFailure': every other 'ClientError' constructor
 (@FailureResponse@, @UnsupportedContentType@, @InvalidContentTypeHeader@, @ConnectionError@) is
 logged with a JSON @null@ body unconditionally, and a @DecodeFailure@ whose body does not itself

@@ -9,25 +9,27 @@ module Haskbike.Effects.Database
      , withPostgresTransaction
      ) where
 
-import           Control.Exception                      ( throwIO, try )
-import           Control.Monad                          ( forM_ )
+import           Control.Exception          ( SomeException, displayException, mask, onException, throwIO, try )
+import           Control.Monad              ( forM_, void, when )
 
-import           Data.IORef                             ( atomicModifyIORef', newIORef, readIORef )
-import           Data.Pool                              ( Pool, withResource )
-import qualified Data.Text                              as T
+import           Data.IORef                 ( atomicModifyIORef', newIORef, readIORef )
+import           Data.Pool                  ( Pool, destroyAllResources, withResource )
+import qualified Data.Text                  as T
 
-import           Database.Beam.Postgres                 ( Connection, Pg, SqlError, runBeamPostgres,
-                                                          runBeamPostgresDebug )
-import           Database.PostgreSQL.Simple.Transaction ( withTransaction )
+import           Database.Beam.Postgres     ( Connection, Pg, runBeamPostgres, runBeamPostgresDebug )
+import qualified Database.PostgreSQL.Simple as PG
 
 import           Effectful
-import           Effectful.Dispatch.Dynamic             ( interpret, send )
+import           Effectful.Dispatch.Dynamic ( interpret, send )
 
-import           GHC.Clock                              ( getMonotonicTime )
+import           GHC.Clock                  ( getMonotonicTime )
 
-import           Haskbike.Effects.Log                   ( Log, logDebug, logException )
+import           Haskbike.Database.Error    ( DbFailureKind (..), classifyDbException, shouldPurgePool )
+import           Haskbike.Effects.Log       ( Log, logDebug, logException )
 
-import           Text.Printf                            ( printf )
+import           Text.Printf                ( printf )
+
+import           UnliftIO.Exception         ( finally, tryAny )
 
 
 data Database :: Effect where
@@ -54,8 +56,35 @@ runDatabase :: (IOE :> es, Log :> es)
 
 runDatabase logDb pool = interpret $ \_ -> \case
   RunPg pg -> runPgWithLogging logDb pool (\runner conn -> runner conn pg)
-  RunPgTransaction pg -> runPgWithLogging logDb pool (\runner conn -> withTransaction conn (runner conn pg))
-  WithConnection f -> liftIO (withResource pool f)
+  RunPgTransaction pg -> runPgWithLogging logDb pool (\runner conn -> withSafeTransaction conn (runner conn pg))
+  WithConnection f -> runWithPoolPurge pool (withResource pool f)
+
+-- Roll back on failure without letting a rollback error on a dropped socket mask the root cause.
+withSafeTransaction :: Connection -> IO a -> IO a
+withSafeTransaction conn act = mask $ \restore -> do
+  PG.begin conn
+  res <- restore act `onException` void (tryAny (PG.rollback conn))
+  PG.commit conn
+  pure res
+
+runWithPoolPurge :: (IOE :> es, Log :> es)
+                 => Pool Connection
+                 -> IO a
+                 -> Eff es a
+runWithPoolPurge pool ioAct = do
+  res <- liftIO $ try @SomeException ioAct
+  case res of
+    Right result -> pure result
+    Left ex ->
+      case classifyDbException ex of
+        Nothing -> liftIO (throwIO ex)
+        Just (DbTransient reason) -> do
+          when (shouldPurgePool reason) (liftIO (destroyAllResources pool))
+          logDebug ("Transient database error: " <> T.pack (displayException ex))
+          liftIO (throwIO ex)
+        Just (DbPermanent _) -> do
+          logException ex
+          liftIO (throwIO ex)
 
 runPgWithLogging :: (IOE :> es, Log :> es)
                  => Bool
@@ -64,13 +93,7 @@ runPgWithLogging :: (IOE :> es, Log :> es)
                  -> Eff es a
 runPgWithLogging logDb pool exec = do
   (runner, finalize) <- prepareSqlLoggerEff logDb
-  res <- liftIO $ try @SqlError $ withResource pool (exec runner)
-  finalize
-  case res of
-    Left err -> do
-      logException err
-      liftIO (throwIO err)
-    Right result -> pure result
+  runWithPoolPurge pool (withResource pool (exec runner)) `finally` finalize
 
 prepareSqlLoggerEff :: (IOE :> es, Log :> es)
                     => Bool

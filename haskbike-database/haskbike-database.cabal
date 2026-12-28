@@ -91,6 +91,7 @@ library
                     , Haskbike.Database.Connection
                     , Haskbike.Database.DaysAgo
                     , Haskbike.Database.EndpointQueried
+                    , Haskbike.Database.Error
                     , Haskbike.Database.EventCounts
                     , Haskbike.Database.Expressions
                     , Haskbike.Database.ImportExport
@@ -213,6 +214,7 @@ test-suite haskbike-database-test
     other-modules:  Paths_haskbike_database
                   , TestChargings
                   , TestDatabase
+                  , TestDatabaseError
                   , TestDatabaseRoundtrip
                   , TestOperations
                   , TestReplay
@@ -232,6 +234,7 @@ test-suite haskbike-database-test
     -- Test dependencies.
     build-depends:    base
                     , aeson
+                    , bytestring
                     , haskbike-core
                     , haskbike-client
                     , haskbike-database
