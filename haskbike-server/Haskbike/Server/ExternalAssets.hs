@@ -141,7 +141,7 @@ data HTMXExtClientSideTemplates where
 instance HasAssetDetails HTMXExtClientSideTemplates where
   getAssetDetails (ExternalAssetVendored static) = ExternalAssetDetails (ExternalAssetVendored static)
                                                    ("/" <> toUrlPiece static <> "/js/htmx/client-side-templates.js")
-                                                   "sha384-QFjmbokDn2DjBjq+fM+8LUIVrAgqcNW2s0PjAxHETgRn9l4fvX31ZxDxvwQnyMOX"
+                                                   "sha384-q/huQyJ6q5A6n6a7woJDV43/kg0OMiEM9B94VPjZD0VVN5DD2et0L8nAoX05TYVZ"
   getAssetDetails ExternalAssetCDN               = ExternalAssetDetails ExternalAssetCDN
                                                    "https://unpkg.com/htmx-ext-client-side-templates@2.0.0/client-side-templates.js"
                                                    "sha384-q/huQyJ6q5A6n6a7woJDV43/kg0OMiEM9B94VPjZD0VVN5DD2et0L8nAoX05TYVZ"
