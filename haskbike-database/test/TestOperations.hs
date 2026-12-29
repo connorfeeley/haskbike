@@ -14,62 +14,63 @@ module TestOperations
      , unit_newQueryHelpersAndFixes
      , unit_occupancyPartialCacheNoPoison
      , unit_queryFieldIntegrals
+     , unit_queryLatestSystemInfoOrdersChangePoints
      , unit_queryStatusFactors
      , unit_stationEmptyTime
      , unit_stationEmptyTimeExported
      , unit_statusBetweenVisDedupEquivalence
-     , unit_queryLatestSystemInfoOrdersChangePoints
      ) where
 
-import           Control.Lens                                  ( (^.) )
-import           Control.Monad                                 ( forM_, void )
+import           Control.Lens                                   ( (^.) )
+import           Control.Monad                                  ( forM_, void )
 
-import qualified Data.Aeson                                    as Aeson
-import           Data.Fixed                                    ( Pico )
-import           Data.Int                                      ( Int32 )
-import           Data.List                                     ( sort )
+import qualified Data.Aeson                                     as Aeson
+import           Data.Fixed                                     ( Pico )
+import           Data.Int                                       ( Int32 )
+import           Data.List                                      ( sort )
 import           Data.Time
 
-import           Database.Beam                                 hiding ( Database )
+import           Database.Beam                                  hiding ( Database )
 
 import           Effectful
 
-import qualified Haskbike.API.StationInformation               as AT
-import qualified Haskbike.API.StationStatus                    as AT
-import qualified Haskbike.API.SystemInformation                as SysInfo
+import qualified Haskbike.API.StationInformation                as AT
+import qualified Haskbike.API.StationStatus                     as AT
+import qualified Haskbike.API.SystemInformation                 as SysInfo
 import           Haskbike.API.Utils
-import           Haskbike.API.VehicleType                      ( TorontoVehicleType (..) )
-import           Haskbike.Database.BeamConvertable             ( convertToBeam )
-import           Haskbike.Database.BikeShare                   ( bikeshareDb, bikeshareQueryLog,
-                                                                 bikeshareStationStatusChanges, migrateDB )
-import           Haskbike.Database.EndpointQueried             ( EndpointQueried (..) )
+import           Haskbike.API.VehicleType                       ( TorontoVehicleType (..) )
+import           Haskbike.Database.BeamConvertable              ( convertToBeam )
+import           Haskbike.Database.BikeShare                    ( bikeshareDb, bikeshareQueryLog,
+                                                                  bikeshareStationStatusChanges, migrateDB )
+import           Haskbike.Database.EndpointQueried              ( EndpointQueried (..) )
 import           Haskbike.Database.EventCounts
-import           Haskbike.Database.Expressions                 ( StationStatusVisRow, StationStatusVisRowT (..),
-                                                                 infoByIdQ, queryChargingInfrastructure,
-                                                                 queryStationBefore, statusBetween,
-                                                                 statusBetweenVisDedup )
+import           Haskbike.Database.Expressions                  ( StationStatusVisRow, StationStatusVisRowT (..),
+                                                                  infoByIdQ, queryChargingInfrastructure,
+                                                                  queryStationBefore, statusBetween,
+                                                                  statusBetweenVisDedup )
 import           Haskbike.Database.Operations
 import           Haskbike.Database.Operations.Factors
-import           Haskbike.Database.Operations.QueryHistory     ( queryHistory, queryHistoryBetween )
+import           Haskbike.Database.Operations.QueryHistory      ( queryHistory, queryHistoryBetween )
 import           Haskbike.Database.Operations.StationOccupancy
 import           Haskbike.Database.Operations.SystemInformation ( queryLatestSystemInfo )
 import           Haskbike.Database.StatusVariationQuery
-import           Haskbike.Database.Tables.QueryLogs            ( QueryResult (..) )
+import           Haskbike.Database.Tables.QueryLogs             ( QueryResult (..) )
 import           Haskbike.Database.Tables.StationInformation
 import           Haskbike.Database.Tables.StationOccupancy
-import           Haskbike.Database.Tables.StationStatus        ( StationStatus, statusIsChargingStation,
-                                                                 statusLastReported, statusNumBikesAvailable,
-                                                                 statusNumBikesDisabled, statusNumDocksAvailable,
-                                                                 statusNumDocksDisabled, vehicleTypesAvailableAstro,
-                                                                 vehicleTypesAvailableBoost, vehicleTypesAvailableChloe,
-                                                                 vehicleTypesAvailableCosmo, vehicleTypesAvailableEfit,
-                                                                 vehicleTypesAvailableEfitG5,
-                                                                 vehicleTypesAvailableIconic,
-                                                                 vehicleTypesAvailableMetro )
+import           Haskbike.Database.Tables.StationStatus         ( StationStatus, statusIsChargingStation,
+                                                                  statusLastReported, statusNumBikesAvailable,
+                                                                  statusNumBikesDisabled, statusNumDocksAvailable,
+                                                                  statusNumDocksDisabled, vehicleTypesAvailableAstro,
+                                                                  vehicleTypesAvailableBoost,
+                                                                  vehicleTypesAvailableChloe,
+                                                                  vehicleTypesAvailableCosmo, vehicleTypesAvailableEfit,
+                                                                  vehicleTypesAvailableEfitG5,
+                                                                  vehicleTypesAvailableIconic,
+                                                                  vehicleTypesAvailableMetro )
 import           Haskbike.Database.Tables.SystemInformation
 import           Haskbike.Database.Test.Utils
-import           Haskbike.Effects.Database                     ( Database, withPostgres )
-import           Haskbike.Effects.Log                          ( Log )
+import           Haskbike.Effects.Database                      ( Database, withPostgres )
+import           Haskbike.Effects.Log                           ( Log )
 
 import           Test.Tasty.HUnit
 
