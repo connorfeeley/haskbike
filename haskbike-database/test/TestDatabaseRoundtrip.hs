@@ -24,7 +24,7 @@ import           Haskbike.API.ResponseWrapper
 import qualified Haskbike.API.StationInformation             as AT
 import qualified Haskbike.API.StationStatus                  as AT
 import qualified Haskbike.API.VehicleType                    as AT
-import           Haskbike.Database.BikeShare                 ( migrateDB )
+import           Haskbike.Database.BikeShare                 ( bikeshareStationOccupancyBuckets, migrateDB )
 import           Haskbike.Database.EventCounts               ( AvailabilityCountVariation (..), allBikeEvents,
                                                                metroBaseEvents, sumEvents, trailerEvents )
 import           Haskbike.Database.Operations
@@ -176,8 +176,11 @@ unit_upgradeV006ToV007 = withTempDbM Silent V006.migrateDB $ do
       "INSERT INTO station_status (info_station_id, info_reported, station_id, last_reported, num_bikes_available, num_bikes_disabled, num_docks_available, num_docks_disabled, is_charging_station, status, is_installed, is_renting, is_returning, vehicle_docks_available, vehicle_types_available_boost, vehicle_types_available_iconic, vehicle_types_available_efit, vehicle_types_available_efit_g5, vehicle_types_available_chloe, vehicle_types_available_cosmo, vehicle_types_available_astro, vehicle_types_available_metro) \
       \SELECT station_id, reported, station_id, '2026-01-01 00:00:00+00', 5, 0, 10, 0, true, 'IN_SERVICE', true, true, true, 10, 0, 5, 0, 0, 0, 0, 0, 0 FROM station_information LIMIT 1"
 
-  -- Apply V007 sequentially on top of V006.
+  -- Apply V007 and V008 sequentially on top of V006.
   void migrateDB
+
+  bucketCount <- queryRowCount bikeshareStationOccupancyBuckets
+  liftIO $ assertEqual "V008 occupancy buckets table available after upgrade" 0 bucketCount
 
   -- Existing row reads back with 0 for the new columns.
   legacyRows <- queryStationStatus Nothing

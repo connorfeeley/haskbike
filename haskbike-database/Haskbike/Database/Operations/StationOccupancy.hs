@@ -3,10 +3,8 @@
 -- | Database queries and expressions for station occupancy.
 
 module Haskbike.Database.Operations.StationOccupancy
-     ( OccupancyCacheDb (..)
-     , lookupStationOccupancy
+     ( lookupStationOccupancy
      , occupancyCacheBucket
-     , occupancyCacheDb
      , queryStationOccupancy
      , queryStationOccupancyBucketed
      , queryStationOccupancyE
@@ -22,7 +20,6 @@ import           Data.Time
 import           Data.Time.Extras                            ( ceilingUtcToBucket, floorUtcToBucket )
 
 import           Database.Beam                               hiding ( Database )
-import qualified Database.Beam                               as Beam
 import           Database.Beam.Backend.SQL.BeamExtensions    ( MonadBeamInsertReturning )
 import           Database.Beam.Postgres                      ( Pg, Postgres )
 import qualified Database.Beam.Postgres.Full                 as Pg
@@ -43,24 +40,6 @@ import           Haskbike.Effects.Log                        ( Log, logDebug )
 greatest_, least_ :: QGenExpr ctx Postgres s a -> QGenExpr ctx Postgres s a -> QGenExpr ctx Postgres s a
 greatest_ = customExpr_ (\a b -> "GREATEST(" <> a <> ", " <> b <> ")")
 least_    = customExpr_ (\a b -> "LEAST("    <> a <> ", " <> b <> ")")
-
-
--- | Standalone Beam database view joining @station_occupancy_buckets@ with
--- @station_occupancy@ and @station_information@ without altering the migrated
--- @V007.BikeshareDb@ schema signature.
-data OccupancyCacheDb f = OccupancyCacheDb
-  { _occCacheBuckets     :: f (TableEntity StationOccupancyBucketT)
-  , _occCacheOccupancy   :: f (TableEntity StationOccupancyT)
-  , _occCacheInformation :: f (TableEntity StationInformationT)
-  } deriving (Generic, Beam.Database Postgres)
-
-occupancyCacheDb :: DatabaseSettings Postgres OccupancyCacheDb
-occupancyCacheDb = defaultDbSettings `withDbModification`
-  (dbModification :: DatabaseModification (DatabaseEntity Postgres OccupancyCacheDb) Postgres OccupancyCacheDb)
-  { _occCacheBuckets     = stnOccupancyBucketModification
-  , _occCacheOccupancy   = stnOccupancyModification
-  , _occCacheInformation = stationInformationModification
-  }
 
 
 -- | Query how long each station has been both empty and full for.
@@ -181,7 +160,7 @@ markOccupancyBucketFilled :: MonadBeam Postgres m
                           => UTCTime -> UTCTime -> Int32 -> Int32 -> m ()
 markOccupancyBucketFilled startT endT emptyThresh fullThresh =
   runInsert $
-    Pg.insertOnConflict (_occCacheBuckets occupancyCacheDb)
+    Pg.insertOnConflict (bikeshareDb ^. bikeshareStationOccupancyBuckets)
       (insertExpressions
         [ StationOccupancyBucket (val_ startT) (val_ endT) (val_ emptyThresh) (val_ fullThresh) currentTimestampUtc_ ])
       (Pg.conflictingFields primaryKey)
@@ -195,29 +174,29 @@ markOccupancyBucketFilled startT endT emptyThresh fullThresh =
 -- an all-stations lookup with partial results.
 lookupStationOccupancy :: Integral a
                        => Int32 -> Int32 -> Maybe a -> UTCTime -> UTCTime
-                       -> Q Postgres OccupancyCacheDb s (StationInformationT (QGenExpr QValueContext Postgres s), StationOccupancyT (QExpr Postgres s))
+                       -> Q Postgres BikeshareDb s (StationInformationT (QGenExpr QValueContext Postgres s), StationOccupancyT (QExpr Postgres s))
 lookupStationOccupancy emptyThresh fullThresh (Just sid) startT endT = do
-  occupancy <- all_ (_occCacheOccupancy occupancyCacheDb)
+  occupancy <- all_ (bikeshareDb ^. bikeshareStationOccupancy)
   guard_ (_stnOccRangeStart  occupancy ==. val_ startT &&.
           _stnOccRangeEnd    occupancy ==. val_ endT   &&.
           _stnOccEmptyThresh occupancy ==. val_ emptyThresh &&.
           _stnOccFullThresh  occupancy ==. val_ fullThresh &&.
           (_unInformationStationId . _stnOccInfo) occupancy ==. val_ (fromIntegral sid))
-  info <- join_' (_occCacheInformation occupancyCacheDb) (\inf ->
+  info <- join_' (bikeshareDb ^. bikeshareStationInformation) (\inf ->
             _stnOccInfo occupancy `references_'` inf)
   pure (info, occupancy)
 lookupStationOccupancy emptyThresh fullThresh Nothing startT endT = do
-  bucket <- all_ (_occCacheBuckets occupancyCacheDb)
+  bucket <- all_ (bikeshareDb ^. bikeshareStationOccupancyBuckets)
   guard_ (_occBucketRangeStart  bucket ==. val_ startT &&.
           _occBucketRangeEnd    bucket ==. val_ endT   &&.
           _occBucketEmptyThresh bucket ==. val_ emptyThresh &&.
           _occBucketFullThresh  bucket ==. val_ fullThresh)
-  occupancy <- join_ (_occCacheOccupancy occupancyCacheDb) (\occ ->
+  occupancy <- join_ (bikeshareDb ^. bikeshareStationOccupancy) (\occ ->
                  _stnOccRangeStart  occ ==. _occBucketRangeStart  bucket &&.
                  _stnOccRangeEnd    occ ==. _occBucketRangeEnd    bucket &&.
                  _stnOccEmptyThresh occ ==. _occBucketEmptyThresh bucket &&.
                  _stnOccFullThresh  occ ==. _occBucketFullThresh  bucket)
-  info <- join_' (_occCacheInformation occupancyCacheDb) (\inf ->
+  info <- join_' (bikeshareDb ^. bikeshareStationInformation) (\inf ->
             _stnOccInfo occupancy `references_'` inf)
   pure (info, occupancy)
 

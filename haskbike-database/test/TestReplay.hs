@@ -5,6 +5,7 @@ module TestReplay
      ( unit_insertStationInformationHistoric
      , unit_insertStationStatusAsOf
      , unit_insertStationStatusAsOfChargingFallback
+     , unit_insertStationStatusAsOfMultipleStations
      , unit_queryLogReplayedAtColumn
      , unit_queryReplayableQueryLogs
      , unit_resolveStatusIsChargingStation
@@ -16,6 +17,7 @@ import           Data.Aeson                                  ( Value (Null), obj
 import           Data.Functor                                ( void )
 import           Data.Int                                    ( Int32 )
 import           Data.List                                   ( find )
+import qualified Data.Map.Strict                             as Map
 import           Data.Time
 
 import           Database.Beam                               ( runSelectReturningList, selectWith )
@@ -196,6 +198,77 @@ unit_insertStationStatusAsOf = withTempDbM Silent setupTestDatabase $ do
                              , AT.infoAddress               = Just "Nowhere"
                              , AT.infoCapacity              = capacity
                              , AT.infoIsChargingStation     = True
+                             , AT.infoRentalMethods         = Nothing
+                             , AT.infoIsValetStation        = False
+                             , AT.infoIsVirtualStation      = False
+                             , AT.infoGroups                = []
+                             , AT.infoObcn                  = ""
+                             , AT.infoNearbyDistance        = 0
+                             , AT.infoBluetoothId           = ""
+                             , AT.infoRideCodeSupport       = True
+                             , AT.infoRentalUris            = AT.RentalURIs "" "" ""
+                             }
+
+{- | HUnit test for 'insertStationStatusAsOf' with multiple stations and timestamps in one
+call, exercising the multi-row as-of link lookup and charging fallback for each pair.
+-}
+unit_insertStationStatusAsOfMultipleStations :: IO ()
+unit_insertStationStatusAsOfMultipleStations = withTempDbM Silent setupTestDatabase $ do
+  void $ insertStationInformation
+    [ (t0, testInfo 9301 10 True)
+    , (t0, testInfo 9302 20 False)
+    ]
+  void $ insertStationInformation
+    [ (t2, testInfo 9301 15 False)
+    , (t2, testInfo 9302 25 True)
+    ]
+
+  inserted <- insertStationStatusAsOf
+    [ testStatus 9301 t1 Nothing
+    , testStatus 9301 t3 Nothing
+    , testStatus 9302 t1 Nothing
+    , testStatus 9302 t3 Nothing
+    ]
+
+  let links = Map.fromList
+        [ ( (row ^. statusStationId, row ^. statusLastReported)
+          , (_unInformationReported (row ^. statusInfoId), row ^. statusIsChargingStation)
+          )
+        | row <- inserted
+        ]
+      expected = Map.fromList
+        [ ((9301, t1), (t0, True))
+        , ((9301, t3), (t2, False))
+        , ((9302, t1), (t0, False))
+        , ((9302, t3), (t2, True))
+        ]
+
+  liftIO $ do
+    assertEqual "multi-station as-of insert returns four rows" 4 (length inserted)
+    assertEqual "each status links to the info row current as of its own time" expected links
+
+  where
+    baseTime = UTCTime (fromGregorian 2024 06 01) (timeOfDayToTime midday)
+    t0 = baseTime
+    t1 = addUTCTime 1800 t0
+    t2 = addUTCTime 3600 t0
+    t3 = addUTCTime 5400 t0
+
+    testStatus stationId lastReported charging =
+      (stationStatusFromSimple baseStatus
+        (StationStatusSimple stationId lastReported 0 0 0 0 0 0 0 0))
+        { AST._statusIsChargingStation = charging }
+
+    testInfo stationId capacity charging =
+      AT.StationInformation { AT.infoStationId             = stationId
+                             , AT.infoName                  = "Multi-Station As-Of Test Station"
+                             , AT.infoPhysicalConfiguration = Just AT.Regular
+                             , AT.infoLat                   = 0.0
+                             , AT.infoLon                   = 0.0
+                             , AT.infoAltitude              = Just 0
+                             , AT.infoAddress               = Just "Nowhere"
+                             , AT.infoCapacity              = capacity
+                             , AT.infoIsChargingStation     = charging
                              , AT.infoRentalMethods         = Nothing
                              , AT.infoIsValetStation        = False
                              , AT.infoIsVirtualStation      = False

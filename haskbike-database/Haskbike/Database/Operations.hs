@@ -61,10 +61,9 @@ import           Database.Beam                               hiding ( Database )
 import qualified Database.Beam                               as Beam
 import           Database.Beam.Backend.SQL.BeamExtensions
 import           Database.Beam.Postgres
+import           Database.Beam.Postgres.Full                 ( lateral_ )
 import           Database.PostgreSQL.Simple                  ( Only (..), execute_, query_ )
-import qualified Database.PostgreSQL.Simple                  as PG
 import           Database.PostgreSQL.Simple.Transaction      ( withTransaction )
-import qualified Database.PostgreSQL.Simple.Types            as PG
 
 import           Effectful
 
@@ -193,25 +192,23 @@ lookupAsOfStationInfoLinksPg :: [(Int32, UTCTime)]
                              -> Pg (Map.Map (Int32, UTCTime) StationInfoLink)
 lookupAsOfStationInfoLinksPg [] = pure Map.empty
 lookupAsOfStationInfoLinksPg pairs = do
-  let uniquePairs             = Map.keys (Map.fromList (map (, ()) pairs))
-      (stationIds, asOfTimes) = unzip uniquePairs
-  rows :: [(Int32, UTCTime, UTCTime, Bool)] <- liftIOWithHandle $ \conn ->
-    PG.query conn
-      "SELECT v.station_id, v.as_of, s.reported, s.is_charging_station \
-      \FROM unnest(?::int4[], ?::timestamptz[]) AS v(station_id, as_of) \
-      \CROSS JOIN LATERAL ( \
-      \  SELECT si.reported, si.is_charging_station \
-      \  FROM station_information si \
-      \  WHERE si.station_id = v.station_id \
-      \    AND si.reported <= v.as_of \
-      \  ORDER BY si.reported DESC, si.id DESC \
-      \  LIMIT 1 \
-      \) s"
-      (PG.PGArray stationIds, PG.PGArray asOfTimes)
+  let uniquePairs = Map.keys (Map.fromList (map (, ()) pairs))
+  rows :: [(Int32, UTCTime, UTCTime, Bool)] <- runSelectReturningList $ select $ do
+    (sid, asOf) <- values_ (map asOfPairExpr uniquePairs)
+    (reported, charging, _rowId) <- lateral_ (sid, asOf) $ \(sid', asOf') ->
+      limit_ 1 $
+      orderBy_ (\(reported', _, rowId) -> (desc_ reported', desc_ rowId)) $ do
+        inf <- all_ (bikeshareDb ^. bikeshareStationInformation)
+        guard_ (_infoStationId inf ==. sid' &&. _infoReported inf <=. asOf')
+        pure (_infoReported inf, _infoIsChargingStation inf, _infoId inf)
+    pure (sid, asOf, reported, charging)
   pure $ Map.fromList
     [ ((sid, asOf), StationInfoLink (StationInformationId sid rep) charging)
     | (sid, asOf, rep, charging) <- rows
     ]
+  where
+    asOfPairExpr :: (Int32, UTCTime) -> (QExpr Postgres s Int32, QExpr Postgres s UTCTime)
+    asOfPairExpr (sid, asOf) = (val_ sid, val_ asOf)
 
 -- | Fetch @station_information@ rows for an exact set of @(station_id, reported)@ primary keys.
 fetchStationInfoByKeysPg :: [(Int32, UTCTime)]

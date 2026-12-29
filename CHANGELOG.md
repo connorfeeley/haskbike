@@ -295,3 +295,14 @@
   * Add decoder, resolver, fallback, conflict, and end-to-end replay tests for missing outage fields.
 * Packaging
   * Advance the major version for the breaking `StationStatus` field type, updated status converters, and added `StationStatusString` constructor.
+
+## 8.0.0 -- 2026-12-29
+
+* Database
+  * Replace the raw SQL as-of station information lookup with a Beam `values_` and `lateral_` query.
+  * Add `Haskbike.Database.Schema.V008` with the `station_occupancy_buckets` table in the Beam schema bundle.
+  * Remove `OccupancyCacheDb` and `occupancyCacheDb`; occupancy cache queries now use `BikeshareDb`.
+* Tests
+  * Add a multi-station as-of status lookup test and a V008 upgrade table check.
+* Packaging
+  * Advance the major version for the removed `OccupancyCacheDb` exports and the changed `BikeshareDb` constructor.
