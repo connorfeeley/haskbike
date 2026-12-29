@@ -52,6 +52,7 @@ data StationStatusString where
   Planned      :: StationStatusString
   EndOfLife    :: StationStatusString
   NotInService :: StationStatusString
+  NotInstalled :: StationStatusString
   deriving (Eq, Generic, Ord, Enum, Bounded)
 
 instance Show StationStatusString where
@@ -60,6 +61,7 @@ instance Show StationStatusString where
   show Planned      = "PLANNED"
   show EndOfLife    = "END_OF_LIFE"
   show NotInService = "NOT_IN_SERVICE"
+  show NotInstalled = "NOT_INSTALLED"
 
 instance Read StationStatusString where
   readsPrec _ = fromRight [] . parseOnly parser . T.pack
@@ -71,6 +73,7 @@ instance Read StationStatusString where
       , string "PLANNED"        $> [(Planned,      "")]
       , string "END_OF_LIFE"    $> [(EndOfLife,    "")]
       , string "NOT_IN_SERVICE" $> [(NotInService, "")]
+      , string "NOT_INSTALLED"  $> [(NotInstalled, "")]
       ]
 
 instance ToJSON StationStatusString where
@@ -79,6 +82,7 @@ instance ToJSON StationStatusString where
   toJSON Planned      = String (T.pack "PLANNED")
   toJSON EndOfLife    = String (T.pack "END_OF_LIFE")
   toJSON NotInService = String (T.pack "NOT_IN_SERVICE")
+  toJSON NotInstalled = String (T.pack "NOT_INSTALLED")
 
 instance FromJSON StationStatusString where
   parseJSON = withText "StationStatusString" $ \t -> case t of
@@ -87,6 +91,7 @@ instance FromJSON StationStatusString where
      "PLANNED"        -> return Planned
      "END_OF_LIFE"    -> return EndOfLife
      "NOT_IN_SERVICE" -> return NotInService
+     "NOT_INSTALLED"  -> return NotInstalled
      _                -> fail ("Invalid StationStatusString: " ++ show t)
 
 -- | Type representing a BikeShare station's status.

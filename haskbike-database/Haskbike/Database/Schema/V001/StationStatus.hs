@@ -190,6 +190,7 @@ instance (BeamBackend be, FromBackendRow be T.Text) => FromBackendRow be BeamSta
       "PLANNED"        -> pure $ BeamStationStatusString AT.Planned
       "END_OF_LIFE"    -> pure $ BeamStationStatusString AT.EndOfLife
       "NOT_IN_SERVICE" -> pure $ BeamStationStatusString AT.NotInService
+      "NOT_INSTALLED"  -> pure $ BeamStationStatusString AT.NotInstalled
       _                -> fail ("Invalid value for BeamStationStatusString: " ++ T.unpack val)
 
 instance (HasSqlValueSyntax be String, Show BeamStationStatusString) => HasSqlValueSyntax be BeamStationStatusString where
@@ -206,6 +207,7 @@ instance FromField BeamStationStatusString where
           "PLANNED"        -> pure $ BeamStationStatusString AT.Planned
           "END_OF_LIFE"    -> pure $ BeamStationStatusString AT.EndOfLife
           "NOT_IN_SERVICE" -> pure $ BeamStationStatusString AT.NotInService
+          "NOT_INSTALLED"  -> pure $ BeamStationStatusString AT.NotInstalled
           _                -> returnError ConversionFailed f (B.unpack dat)
 
 instance ToField BeamStationStatusString where
