@@ -202,26 +202,24 @@
                   inherit (hp)
                     haskell-language-server
                     implicit-hie
-                    floskell
-                    # hasktags
                     cabal-install
                     hlint
                     doctest
                     stylish-haskell
                     tasty-discover
                     weeder
-                    retrie
-                    # ghcprofview # broken
                     eventlog2html
                     stan
                     ;
+                  # retrie 1.2.3 is marked broken on nixpkgs' GHC 9.12 set; use the cached GHC 9.8 build.
+                  inherit (pkgs.haskell.packages.ghc98) retrie;
                   inherit (self'.packages)
                     haskbike-completions;
                   # Disable ghcid.
                   # ghcid = null;
 
                   ### Other tools.
-                  inherit (pkgs.llvmPackages_16)
+                  inherit (pkgs.llvmPackages)
                     clang-unwrapped# Faster to link with clang
                     ;
                   inherit (pkgs)
@@ -239,7 +237,7 @@
                     ghostscript
                     k6
                     ;
-                  inherit (pkgs.nodePackages) prettier;
+                  inherit (pkgs) prettier;
                   # PostgreSQL with extensions
                   inherit postgres;
                   # inherit (pkgs.haskellPackages) cabal-plan;
@@ -285,10 +283,11 @@
 
           # Display a graph of all modules and how they depend on each other
           # Run with: nix run .#module-deps-with-filetype -- pdf > /tmp/haskbike.pdf
+          # graphmod 1.4.5.1 uses a Cabal API removed in Cabal 3.14, so build it with GHC 9.8's Cabal.
           packages.module-deps-with-filetype = pkgs.writeShellScriptBin "mainserv-module-deps-with-filetype" ''
             shopt -s globstar
             filetype="$1"
-            ${config.haskellProjects.default.basePackages.graphmod}/bin/graphmod \
+            ${pkgs.haskell.lib.markUnbroken pkgs.haskell.packages.ghc98.graphmod}/bin/graphmod \
             ${/*silence warnings for missing external dependencies*/""} \
             --quiet \
             ${/*applies some kind of import simplification*/""} \
