@@ -1,17 +1,5 @@
 # Revision history for haskbike
 
-## 7.0.0 -- 2026-12-29
-
-* Client and database
-  * Decode station information payloads that omit `altitude` during replay.
-  * Parse station status `is_charging_station` as `Maybe Bool` and resolve missing values from the linked historical `station_information` row while keeping database columns non-null.
-  * Add the `NOT_INSTALLED` station status value across the API, database, and fast JSON encoders.
-  * Export `StationInfoLink` and `resolveStatusIsChargingStation` for the status insert paths.
-* Tests
-  * Add decoder, resolver, fallback, conflict, and end-to-end replay tests for missing outage fields.
-* Packaging
-  * Advance the major version for the breaking `StationStatus` field type, updated status converters, and added `StationStatusString` constructor.
-
 ## 0.0.0.1 -- 2023-03-18
 
 * First version. Released on an unsuspecting world.
@@ -295,3 +283,15 @@
   * Attribute the `bench/` scripts under `BSD-3-Clause` in `.reuse/dep5`.
 * Packaging
   * Advance the major version for the breaking removal of `Haskbike.API.APIEntity` and the legacy poller helper.
+
+## 7.0.0 -- 2026-12-29
+
+* Client and database
+  * Decode station information payloads that omit `altitude` during replay.
+  * Parse station status `is_charging_station` as `Maybe Bool` and resolve missing values from the linked historical `station_information` row while keeping database columns non-null.
+  * Add the `NOT_INSTALLED` station status value across the API, database, and fast JSON encoders.
+  * Export `StationInfoLink` and `resolveStatusIsChargingStation` for the status insert paths.
+* Tests
+  * Add decoder, resolver, fallback, conflict, and end-to-end replay tests for missing outage fields.
+* Packaging
+  * Advance the major version for the breaking `StationStatus` field type, updated status converters, and added `StationStatusString` constructor.
