@@ -155,12 +155,8 @@
               servant-docs.source = "0.13";
               servant-server.source = "0.20";
               servant-client.source = "0.20";
-            } // lib.optionalAttrs (lib.versionAtLeast config.haskellProjects.default.basePackages.ghc.version "9.5") {
-              pqueue.source = "1.5.0.0";
-              postgresql-libpg.source = "0.10.0.0";
             };
             settings = {
-              postgresql-libpg.jailbreak = true;
               # beam-core.jailbreak = true;
               beam-postgres = {
                 jailbreak = true;
@@ -172,13 +168,18 @@
               };
               tmp-postgres.check = false;
               warp.check = false;
+              # Marked broken in nixpkgs due to test dependency bounds (doctest, hedgehog)
+              # failing configure on Hydra; jailbreak relaxes those bounds.
+              co-log = {
+                broken = false;
+                jailbreak = true;
+              };
             };
 
             # The base package set representing a specific GHC version.
-            # By default, this is pkgs.haskellPackages.
+            # Use nixpkgs' default GHC package set so Hydra binary cache coverage is maximal.
             # You may also create your own. See https://haskell.flake.page/package-set
-            # basePackages = pkgs.haskellPackages;
-            basePackages = pkgs.haskell.packages.ghc98;
+            basePackages = pkgs.haskellPackages;
 
             devShell =
               let
