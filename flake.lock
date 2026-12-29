@@ -3,11 +3,11 @@
     "beam": {
       "flake": false,
       "locked": {
-        "lastModified": 1798593655,
-        "narHash": "sha256-7DuLnwFrXHCdFlYJKRZoSC8q+kaqZ9Zm94PlB0MZSlE=",
+        "lastModified": 1798594742,
+        "narHash": "sha256-wgyW3X8orOIkfbBBMkkdhLaWwTlQ8f2nh2/D6CHTq8E=",
         "owner": "connorfeeley",
         "repo": "beam",
-        "rev": "f862a9023f984622ca57eed915ff6c6024352113",
+        "rev": "85c853ab1a16e7adee1c837cd06c1cc08979ae45",
         "type": "github"
       },
       "original": {
