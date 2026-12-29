@@ -64,8 +64,7 @@
                   # to determine the version.
                   (pkgs.haskell.lib.compose.overrideCabal (o:
                     let
-                      versionFile = pkgs.substituteAll {
-                        src = ./nix/VersionPure.hs;
+                      versionFile = pkgs.replaceVars ./nix/VersionPure.hs {
                         inherit rev;
                       };
                     in
