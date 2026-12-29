@@ -18,10 +18,11 @@ module TestOperations
      , unit_stationEmptyTime
      , unit_stationEmptyTimeExported
      , unit_statusBetweenVisDedupEquivalence
+     , unit_queryLatestSystemInfoOrdersChangePoints
      ) where
 
 import           Control.Lens                                  ( (^.) )
-import           Control.Monad                                 ( void )
+import           Control.Monad                                 ( forM_, void )
 
 import qualified Data.Aeson                                    as Aeson
 import           Data.Fixed                                    ( Pico )
@@ -35,6 +36,7 @@ import           Effectful
 
 import qualified Haskbike.API.StationInformation               as AT
 import qualified Haskbike.API.StationStatus                    as AT
+import qualified Haskbike.API.SystemInformation                as SysInfo
 import           Haskbike.API.Utils
 import           Haskbike.API.VehicleType                      ( TorontoVehicleType (..) )
 import           Haskbike.Database.BeamConvertable             ( convertToBeam )
@@ -50,6 +52,7 @@ import           Haskbike.Database.Operations
 import           Haskbike.Database.Operations.Factors
 import           Haskbike.Database.Operations.QueryHistory     ( queryHistory, queryHistoryBetween )
 import           Haskbike.Database.Operations.StationOccupancy
+import           Haskbike.Database.Operations.SystemInformation ( queryLatestSystemInfo )
 import           Haskbike.Database.StatusVariationQuery
 import           Haskbike.Database.Tables.QueryLogs            ( QueryResult (..) )
 import           Haskbike.Database.Tables.StationInformation
@@ -63,6 +66,7 @@ import           Haskbike.Database.Tables.StationStatus        ( StationStatus, 
                                                                  vehicleTypesAvailableEfitG5,
                                                                  vehicleTypesAvailableIconic,
                                                                  vehicleTypesAvailableMetro )
+import           Haskbike.Database.Tables.SystemInformation
 import           Haskbike.Database.Test.Utils
 import           Haskbike.Effects.Database                     ( Database, withPostgres )
 import           Haskbike.Effects.Log                          ( Log )
@@ -553,3 +557,77 @@ unit_statusBetweenVisDedupEquivalence = do
         go prev (cur : rest)
           | sameState prev cur = go prev rest
           | otherwise          = cur : go cur rest
+
+unit_queryLatestSystemInfoOrdersChangePoints :: IO ()
+unit_queryLatestSystemInfoOrdersChangePoints = withTempDbM Silent setupTestDatabase $ do
+  forM_ shuffledSamples $ \(t, (st, me, eb)) ->
+    void $ insertSystemInformation t (mkSysInfo st me eb)
+
+  bounded <- queryLatestSystemInfo (Just t0) (Just t7)
+  boundedWithTail <- queryLatestSystemInfo (Just t0) (Just t8)
+  unbounded <- queryLatestSystemInfo Nothing Nothing
+  emptyWindow <- queryLatestSystemInfo (Just t8) (Just tBefore)
+
+  liftIO $ do
+    assertEqual "bounded window keeps chronological first, changes (including revisits), and final row"
+      expectedWindow (map countTuple bounded)
+    assertEqual "flat tail at window end is preserved so step-after reaches end bound"
+      (expectedWindow ++ [flatten p8]) (map countTuple boundedWithTail)
+    assertEqual "unbounded query also returns chronological change points"
+      expectedAll (map countTuple unbounded)
+    assertEqual "empty window returns no rows" [] (map countTuple emptyWindow)
+  where
+    tBase = UTCTime (fromGregorian 2026 12 6) 0
+    atHour h = addUTCTime (h * 3600) tBase
+    tBefore = atHour 0
+    t0      = atHour 24
+    t1      = atHour 30
+    t2      = atHour 36
+    t3      = atHour 48
+    t4      = atHour 72
+    t5      = atHour 84
+    t6      = atHour 96
+    t7      = atHour 132
+    t8      = atHour 144
+    tAfter  = atHour 192
+
+    pBefore = (tBefore, (1078, 8456, 2817))
+    p0      = (t0,      (1079, 8456, 2817))
+    p1      = (t1,      (1080, 8456, 2817))
+    p2      = (t2,      (1079, 8456, 2817))
+    p3      = (t3,      (1079, 8456, 2817))
+    p4      = (t4,      (1080, 8456, 2817))
+    p5      = (t5,      (1079, 8456, 2816))
+    p6      = (t6,      (1080, 8456, 2816))
+    p7      = (t7,      (1081, 8456, 2816))
+    p8      = (t8,      (1081, 8456, 2816))
+    pAfter  = (tAfter,  (1082, 8456, 2816))
+
+    shuffledSamples = [pBefore, p4, p0, p7, p2, pAfter, p1, p6, p3, p8, p5]
+    expectedWindow  = map flatten [p0, p1, p2, p4, p5, p6, p7]
+    expectedAll     = flatten pBefore : expectedWindow ++ [flatten pAfter]
+
+    flatten (t, (st, me, eb)) = (t, st, me, eb)
+    countTuple :: SystemInformationCount -> (UTCTime, Int32, Int32, Int32)
+    countTuple r =
+      ( _sysInfKeyReported (_sysInfCntKey r)
+      , _sysInfCntStationCount r
+      , _sysInfCntMechanicalCount r
+      , _sysInfCntEbikeCount r
+      )
+
+    mkSysInfo :: Int32 -> Int32 -> Int32 -> SysInfo.SystemInformation
+    mkSysInfo st me eb = SysInfo.SystemInformation
+      { SysInfo._sysInfStationCount         = fromIntegral st
+      , SysInfo._sysInfVehicleCount         = SysInfo.SystemInformationVehicleCount (fromIntegral me) (fromIntegral eb)
+      , SysInfo._sysInfBuildHash            = "hash"
+      , SysInfo._sysInfBuildLabel           = "label"
+      , SysInfo._sysInfBuildNumber          = "1"
+      , SysInfo._sysInfBuildVersion         = "1"
+      , SysInfo._sysInfLanguage             = "en"
+      , SysInfo._sysInfMobileHeadVersion    = 1
+      , SysInfo._sysInfMobileMinSuppVersion = 1
+      , SysInfo._sysInfName                 = "bike_share_toronto"
+      , SysInfo._sysInfSysId                = "bike_share_toronto"
+      , SysInfo._sysInfTimeZone             = "America/Toronto"
+      }
