@@ -9,6 +9,7 @@
 module Haskbike.Database.Schema.V001.StationStatus
      ( BeamStationStatusString (..)
      , PrimaryKey (..)
+     , StationInfoLink (..)
      , StationStatus
      , StationStatusCommon
      , StationStatusCommonMixin (..) -- Reexport
@@ -19,6 +20,7 @@ module Haskbike.Database.Schema.V001.StationStatus
      , extraVehicleTypeColumnMigrations
      , fromBeamStationStatusToJSON
      , fromJSONToBeamStationStatus
+     , resolveStatusIsChargingStation
      , stationStatusModification
      , stationStatusType
      , statusCommon
@@ -188,6 +190,7 @@ instance (BeamBackend be, FromBackendRow be T.Text) => FromBackendRow be BeamSta
       "PLANNED"        -> pure $ BeamStationStatusString AT.Planned
       "END_OF_LIFE"    -> pure $ BeamStationStatusString AT.EndOfLife
       "NOT_IN_SERVICE" -> pure $ BeamStationStatusString AT.NotInService
+      "NOT_INSTALLED"  -> pure $ BeamStationStatusString AT.NotInstalled
       _                -> fail ("Invalid value for BeamStationStatusString: " ++ T.unpack val)
 
 instance (HasSqlValueSyntax be String, Show BeamStationStatusString) => HasSqlValueSyntax be BeamStationStatusString where
@@ -204,6 +207,7 @@ instance FromField BeamStationStatusString where
           "PLANNED"        -> pure $ BeamStationStatusString AT.Planned
           "END_OF_LIFE"    -> pure $ BeamStationStatusString AT.EndOfLife
           "NOT_IN_SERVICE" -> pure $ BeamStationStatusString AT.NotInService
+          "NOT_INSTALLED"  -> pure $ BeamStationStatusString AT.NotInstalled
           _                -> returnError ConversionFailed f (B.unpack dat)
 
 instance ToField BeamStationStatusString where
@@ -213,17 +217,17 @@ stationStatusType :: DataType Postgres BeamStationStatusString
 stationStatusType = DataType pgTextType
 
 -- | Convert from the JSON StationStatus to the Beam StationStatus type
-fromJSONToBeamStationStatus :: StationInformationId -> AT.StationStatus -> Maybe (StationStatusT (QExpr Postgres s))
-fromJSONToBeamStationStatus infId status
+fromJSONToBeamStationStatus :: StationInfoLink -> AT.StationStatus -> Maybe (StationStatusT (QExpr Postgres s))
+fromJSONToBeamStationStatus link status
   | Just lastReported <- status ^. AT.statusLastReported = Just $
-  StationStatus { _statusCommon = StationStatusCommon { _statusInfoId                = val_ infId
+  StationStatus { _statusCommon = StationStatusCommon { _statusInfoId                = val_ (_linkInfoId link)
                                                       , _statusStationId             = val_ (fromIntegral $ status ^. AT.statusStationId)
                                                       , _statusLastReported          = as_ @UTCTime (val_ lastReported)
                                                       , _statusNumBikesAvailable     = fromIntegral $ status ^. AT.statusNumBikesAvailable
                                                       , _statusNumBikesDisabled      = fromIntegral $ status ^. AT.statusNumBikesDisabled
                                                       , _statusNumDocksAvailable     = fromIntegral $ status ^. AT.statusNumDocksAvailable
                                                       , _statusNumDocksDisabled      = fromIntegral $ status ^. AT.statusNumDocksDisabled
-                                                      , _statusIsChargingStation     = val_ $ status ^. AT.statusIsChargingStation
+                                                      , _statusIsChargingStation     = val_ $ resolveStatusIsChargingStation link (status ^. AT.statusIsChargingStation)
                                                       }
                 , _statusStatus                = val_ (coerce $ status ^. AT.statusStatus :: BeamStationStatusString)
                 , _statusIsInstalled           = val_ $ status ^. AT.statusIsInstalled
@@ -256,7 +260,7 @@ fromBeamStationStatusToJSON status =
                    , AT._statusNumDocksAvailable     = fromIntegral $ status ^. statusNumDocksAvailable
                    , AT._statusNumDocksDisabled      = fromIntegral $ status ^. statusNumDocksDisabled
                    , AT._statusLastReported          = coerce (Just  (status ^. statusLastReported))
-                   , AT._statusIsChargingStation     = status ^. statusIsChargingStation
+                   , AT._statusIsChargingStation     = Just (status ^. statusIsChargingStation)
                    , AT._statusStatus                = coerce (status ^. statusStatus)
                    , AT._statusIsInstalled           = status ^. statusIsInstalled
                    , AT._statusIsRenting             = status ^. statusIsRenting

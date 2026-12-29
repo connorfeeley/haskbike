@@ -5,12 +5,15 @@ module TestDatabaseRoundtrip
      , unit_roundtripStationInformation
      , unit_roundtripStationStatusStrings
      , unit_roundtripStationStatusVehicleTypes
+     , unit_stationInformationRowJSONWithoutAltitude
      , unit_upgradeV006ToV007
      ) where
 
 import           Control.Lens                                ( (^.) )
 import           Control.Monad                               ( forM_, void )
 
+import           Data.Aeson                                  ( Value (..), eitherDecode, encode, toJSON )
+import qualified Data.Aeson.KeyMap                           as KeyMap
 import           Data.List                                   ( sortOn )
 import qualified Data.Map                                    as Map
 import           Data.Time                                   ( UTCTime (..), fromGregorian, timeOfDayToTime )
@@ -67,6 +70,19 @@ unit_roundtripStationInformation = withTempDbM Silent setupTestDatabase $ do
   forM_ (zip (sortOn AT.infoStationId insertedJson) ((sortOn AT.infoStationId . _respData) infoResp)) $ \(ins, api) ->
     liftIO $ assertEqual "Station information encoding roundtrip" api ins
 
+unit_stationInformationRowJSONWithoutAltitude :: IO ()
+unit_stationInformationRowJSONWithoutAltitude = withTempDbM Silent setupTestDatabase $ do
+  infoResp <- liftIO $ getDecodedFileInformation "test/json/station_information-1.json"
+  inserted <- insertStationInformation (map (_respLastUpdated infoResp,) (_respData infoResp))
+  let rowJson = case toJSON (head inserted) :: Value of
+        Object obj -> Object (KeyMap.delete "altitude" obj)
+        other      -> other
+  case eitherDecode (encode rowJson) :: Either String DB.StationInformation of
+    Left err -> liftIO $ assertFailure ("Failed to decode DB row without altitude: " ++ err)
+    Right decoded -> liftIO $
+      assertEqual "altitude omitted from DB-row JSON decodes to Nothing"
+        Nothing (decoded ^. DB.infoAltitude)
+
 apiMap :: [AT.StationInformation] -> Map.Map Int AT.StationInformation
 apiMap = Map.fromList . map (\inf -> (AT.infoStationId inf, inf))
 
@@ -119,6 +135,8 @@ unit_roundtripStationStatusVehicleTypes = withTempDbM Silent setupTestDatabase $
       lookupCount vt = maybe 0 AT.vehicleTypeCnt (Map.lookup vt (AT._statusVehicleTypesAvailable apiRoundtrip))
   liftIO $ forM_ vtaCounts $ \(vt, expected) ->
     assertEqual ("API roundtrip count for " <> show vt) expected (lookupCount vt)
+  liftIO $ assertEqual "Beam → API roundtrip preserves known charging value"
+    (Just True) (AT._statusIsChargingStation apiRoundtrip)
 
 
 -- | Every 'AT.StationStatusString' constructor (including 'AT.NotInService') must roundtrip through Postgres.
@@ -213,7 +231,7 @@ sampleStatus sid vtaCounts =
     , AT._statusNumDocksAvailable     = 0
     , AT._statusNumDocksDisabled      = 0
     , AT._statusLastReported          = Just (read "2026-01-01 00:00:00 UTC")
-    , AT._statusIsChargingStation     = True
+    , AT._statusIsChargingStation     = Just True
     , AT._statusStatus                = AT.InService
     , AT._statusIsInstalled           = True
     , AT._statusIsRenting             = True

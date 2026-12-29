@@ -137,7 +137,7 @@ instance FromJSON StationInformation where
     <*> v .:  "physical_configuration"
     <*> v .:  "lat"
     <*> v .:  "lon"
-    <*> v .:  "altitude"
+    <*> v .:? "altitude"
     <*> v .:? "address"
     <*> v .:  "capacity"
     <*> v .:  "is_charging_station"

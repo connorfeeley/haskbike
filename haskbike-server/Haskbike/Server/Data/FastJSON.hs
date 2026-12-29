@@ -105,6 +105,7 @@ stationStatusStringText AT.Maintenance  = "MAINTENANCE"
 stationStatusStringText AT.Planned      = "PLANNED"
 stationStatusStringText AT.EndOfLife    = "END_OF_LIFE"
 stationStatusStringText AT.NotInService = "NOT_IN_SERVICE"
+stationStatusStringText AT.NotInstalled = "NOT_INSTALLED"
 
 vehicleTypeText :: AT.TorontoVehicleType -> T.Text
 vehicleTypeText AT.Fit            = "FIT"

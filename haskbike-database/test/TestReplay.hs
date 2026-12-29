@@ -4,8 +4,10 @@
 module TestReplay
      ( unit_insertStationInformationHistoric
      , unit_insertStationStatusAsOf
+     , unit_insertStationStatusAsOfChargingFallback
      , unit_queryLogReplayedAtColumn
      , unit_queryReplayableQueryLogs
+     , unit_resolveStatusIsChargingStation
      ) where
 
 import           Control.Lens                                hiding ( reuse, (.=), (<.) )
@@ -20,8 +22,10 @@ import           Database.Beam                               ( runSelectReturnin
 import           Database.Beam.Backend                       ( SqlSerial (..) )
 
 import qualified Haskbike.API.StationInformation             as AT
+import qualified Haskbike.API.StationStatus                  as AST
 import           Haskbike.API.Utils                          ( StationStatusSimple (..), baseStatus,
                                                                stationStatusFromSimple )
+import           Haskbike.Database.BikeShare                 ( bikeshareStationStatus )
 import           Haskbike.Database.EndpointQueried
 import           Haskbike.Database.Expressions               ( queryLatestInfo, queryLatestStatusLookup )
 import           Haskbike.Database.Operations
@@ -192,6 +196,101 @@ unit_insertStationStatusAsOf = withTempDbM Silent setupTestDatabase $ do
                              , AT.infoAddress               = Just "Nowhere"
                              , AT.infoCapacity              = capacity
                              , AT.infoIsChargingStation     = True
+                             , AT.infoRentalMethods         = Nothing
+                             , AT.infoIsValetStation        = False
+                             , AT.infoIsVirtualStation      = False
+                             , AT.infoGroups                = []
+                             , AT.infoObcn                  = ""
+                             , AT.infoNearbyDistance        = 0
+                             , AT.infoBluetoothId           = ""
+                             , AT.infoRideCodeSupport       = True
+                             , AT.infoRentalUris            = AT.RentalURIs "" "" ""
+                             }
+
+unit_resolveStatusIsChargingStation :: IO ()
+unit_resolveStatusIsChargingStation = do
+  let link charging = StationInfoLink (StationInformationId 1 t0) charging
+      t0 = UTCTime (fromGregorian 2024 05 01) 0
+  assertEqual "payload absent, info false"   False (resolveStatusIsChargingStation (link False) Nothing)
+  assertEqual "payload absent, info true"    True  (resolveStatusIsChargingStation (link True)  Nothing)
+  assertEqual "payload true overrides false" True  (resolveStatusIsChargingStation (link False) (Just True))
+  assertEqual "payload false overrides true" False (resolveStatusIsChargingStation (link True)  (Just False))
+
+unit_insertStationStatusAsOfChargingFallback :: IO ()
+unit_insertStationStatusAsOfChargingFallback = withTempDbM Silent setupTestDatabase $ do
+  void $ insertStationInformation [(t0, testInfo 20 False)]
+  void $ insertStationInformation [(t2, testInfo 30 True)]
+
+  insertedHistoric <- insertStationStatusAsOf [testStatus t1 Nothing]
+  liftIO $ do
+    assertEqual "historic fallback inserts one row" 1 (length insertedHistoric)
+    assertEqual "historic status links to t0"
+      [t0] (map (_unInformationReported . _statusInfoId . _statusCommon) insertedHistoric)
+    let row = head insertedHistoric
+    assertEqual "historic fallback uses linked t0 charging value" False (row ^. statusIsChargingStation)
+    assertEqual "fromBeamStationStatusToJSON emits Just False"
+      (Just False) (AST._statusIsChargingStation (fromBeamStationStatusToJSON row))
+
+  insertedExplicit <- insertStationStatusAsOf [testStatus t1b (Just True)]
+  liftIO $ do
+    assertEqual "explicit status value inserts one row" 1 (length insertedExplicit)
+    let row = head insertedExplicit
+    assertEqual "explicit status still links to t0"
+      t0 (_unInformationReported (row ^. statusInfoId))
+    assertEqual "explicit payload True overrides linked False" True (row ^. statusIsChargingStation)
+
+  insertedLive <- insertStationStatus [testStatus t3 Nothing]
+  liftIO $ do
+    assertEqual "live fallback inserts one row" 1 (length insertedLive)
+    let row = head insertedLive
+    assertEqual "live status links to active t2" t2 (_unInformationReported (row ^. statusInfoId))
+    assertEqual "live fallback uses active t2 charging value" True (row ^. statusIsChargingStation)
+    assertEqual "fromBeamStationStatusToJSON emits Just True"
+      (Just True) (AST._statusIsChargingStation (fromBeamStationStatusToJSON row))
+
+  repeatedHistoric <- insertStationStatusAsOf [testStatus t1 Nothing]
+  repeatedLive <- insertStationStatus [testStatus t3 Nothing]
+  rowCount <- queryRowCount bikeshareStationStatus
+  liftIO $ do
+    assertEqual "repeated as-of insert conflicts away" [] repeatedHistoric
+    assertEqual "repeated live insert conflicts away" [] repeatedLive
+    assertEqual "row count unchanged after repeated inserts" 3 rowCount
+
+  insertedTooEarly <- insertStationStatusAsOf [testStatus tBeforeAnyInfo Nothing]
+  let statusNoLast = (testStatus t3 Nothing) { AST._statusLastReported = Nothing }
+  insertedNoLastAsOf <- insertStationStatusAsOf [statusNoLast]
+  insertedNoLastLive <- insertStationStatus [statusNoLast]
+  liftIO $ do
+    assertEqual "status before any info row drops on replay" [] insertedTooEarly
+    assertEqual "status without last_reported drops on replay" [] insertedNoLastAsOf
+    assertEqual "status without last_reported drops on live insert" [] insertedNoLastLive
+
+  where
+    fallbackStationId :: Int32
+    fallbackStationId = 9201
+
+    t0 = UTCTime (fromGregorian 2024 05 01) (timeOfDayToTime midday)
+    t1 = addUTCTime 3600 t0
+    t1b = addUTCTime 7200 t0
+    t2 = UTCTime (fromGregorian 2024 05 02) (timeOfDayToTime midday)
+    t3 = UTCTime (fromGregorian 2024 05 03) (timeOfDayToTime midday)
+    tBeforeAnyInfo = addUTCTime (-3600) t0
+
+    testStatus lastReported charging =
+      (stationStatusFromSimple baseStatus
+        (StationStatusSimple (fromIntegral fallbackStationId) lastReported 0 0 0 0 0 0 0 0))
+        { AST._statusIsChargingStation = charging }
+
+    testInfo capacity charging =
+      AT.StationInformation { AT.infoStationId             = fromIntegral fallbackStationId
+                             , AT.infoName                  = "Charging Fallback Test Station"
+                             , AT.infoPhysicalConfiguration = Just AT.Regular
+                             , AT.infoLat                   = 0.0
+                             , AT.infoLon                   = 0.0
+                             , AT.infoAltitude              = Just 0
+                             , AT.infoAddress               = Just "Nowhere"
+                             , AT.infoCapacity              = capacity
+                             , AT.infoIsChargingStation     = charging
                              , AT.infoRentalMethods         = Nothing
                              , AT.infoIsValetStation        = False
                              , AT.infoIsVirtualStation      = False
