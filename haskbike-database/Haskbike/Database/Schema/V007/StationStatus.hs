@@ -12,6 +12,7 @@
 module Haskbike.Database.Schema.V007.StationStatus
      ( BeamStationStatusString (..)
      , PrimaryKey (StationStatusId, _unStatusLastReported, _unStatusStationId)
+     , StationInfoLink (..)
      , StationStatus
      , StationStatusCommon
      , StationStatusCommonMixin (..)
@@ -24,6 +25,7 @@ module Haskbike.Database.Schema.V007.StationStatus
      , fromBeamStationStatusToJSON
      , fromJSONToBeamStationStatus
      , migrateStationStatusAddVehicleTypes
+     , resolveStatusIsChargingStation
      , stationStatusModification
      , stationStatusType
      , statusCommon
@@ -179,17 +181,17 @@ StationStatus _ _ _ _ _ _ _ (VehicleTypeMixin _ _ _ _ _ _ _ _ _ _ (LensFor vehic
 
 
 -- | Convert from the JSON StationStatus to the V007 Beam StationStatus type.
-fromJSONToBeamStationStatus :: StationInformationId -> AT.StationStatus -> Maybe (StationStatusT (QExpr Postgres s))
-fromJSONToBeamStationStatus infId status
+fromJSONToBeamStationStatus :: StationInfoLink -> AT.StationStatus -> Maybe (StationStatusT (QExpr Postgres s))
+fromJSONToBeamStationStatus link status
   | Just lastReported <- status ^. AT.statusLastReported = Just $
-  StationStatus { _statusCommon = StationStatusCommon { _statusInfoId                = val_ infId
+  StationStatus { _statusCommon = StationStatusCommon { _statusInfoId                = val_ (_linkInfoId link)
                                                       , _statusStationId             = val_ (fromIntegral $ status ^. AT.statusStationId)
                                                       , _statusLastReported          = as_ @UTCTime (val_ lastReported)
                                                       , _statusNumBikesAvailable     = fromIntegral $ status ^. AT.statusNumBikesAvailable
                                                       , _statusNumBikesDisabled      = fromIntegral $ status ^. AT.statusNumBikesDisabled
                                                       , _statusNumDocksAvailable     = fromIntegral $ status ^. AT.statusNumDocksAvailable
                                                       , _statusNumDocksDisabled      = fromIntegral $ status ^. AT.statusNumDocksDisabled
-                                                      , _statusIsChargingStation     = val_ $ status ^. AT.statusIsChargingStation
+                                                      , _statusIsChargingStation     = val_ $ resolveStatusIsChargingStation link (status ^. AT.statusIsChargingStation)
                                                       }
                 , _statusStatus                = val_ (coerce $ status ^. AT.statusStatus :: BeamStationStatusString)
                 , _statusIsInstalled           = val_ $ status ^. AT.statusIsInstalled
@@ -226,7 +228,7 @@ fromBeamStationStatusToJSON status =
                    , AT._statusNumDocksAvailable     = fromIntegral $ status ^. statusNumDocksAvailable
                    , AT._statusNumDocksDisabled      = fromIntegral $ status ^. statusNumDocksDisabled
                    , AT._statusLastReported          = coerce (Just (status ^. statusLastReported))
-                   , AT._statusIsChargingStation     = status ^. statusIsChargingStation
+                   , AT._statusIsChargingStation     = Just (status ^. statusIsChargingStation)
                    , AT._statusStatus                = coerce (status ^. statusStatus)
                    , AT._statusIsInstalled           = status ^. statusIsInstalled
                    , AT._statusIsRenting             = status ^. statusIsRenting

@@ -97,7 +97,7 @@ data StationStatus where
                    , _statusNumDocksAvailable     :: Int
                    , _statusNumDocksDisabled      :: Int
                    , _statusLastReported          :: Maybe UTCTime
-                   , _statusIsChargingStation     :: Bool
+                   , _statusIsChargingStation     :: Maybe Bool
                    , _statusStatus                :: StationStatusString
                    , _statusIsInstalled           :: Bool
                    , _statusIsRenting             :: Bool
@@ -134,7 +134,7 @@ instance FromJSON StationStatus where
     <*> v .: "num_docks_available"
     <*> v .: "num_docks_disabled"
     <*> (fmap posixToUtc <$> (v .:? "last_reported"))
-    <*> v .: "is_charging_station"
+    <*> v .:? "is_charging_station"
     <*> v .: "status"
     <*> v .: "is_installed"
     <*> v .: "is_renting"

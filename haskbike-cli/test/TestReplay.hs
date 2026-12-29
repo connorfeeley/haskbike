@@ -4,29 +4,35 @@ module TestReplay
      ( tests
      ) where
 
-import           Control.Monad                          ( foldM, void )
+import           Control.Monad                               ( foldM, void )
 
-import           Data.Aeson                             ( object, toJSON, (.=) )
+import           Data.Aeson                                  ( Value (..), object, toJSON, (.=) )
+import qualified Data.Aeson.Key                              as Key
+import qualified Data.Aeson.KeyMap                           as KeyMap
 import           Data.Time
 
-import           Database.PostgreSQL.Simple             ( execute_ )
+import           Database.PostgreSQL.Simple                  ( execute_ )
 
 import           Effectful
 
-import           GHC.Exts                               ( fromString )
+import           GHC.Exts                                    ( fromString )
 
-import           Haskbike.API.ResponseWrapper           ( ResponseWrapper (..) )
-import           Haskbike.API.Utils                     ( StationStatusSimple (..), baseStatus,
-                                                          stationStatusFromSimple )
-import           Haskbike.CLI.Options                   ( Command (..), ReplayOptions (..), commandParser )
-import           Haskbike.CLI.Replay                    ( ReplaySummary (..), replayBatch, replayQueryLog )
+import           Haskbike.API.ResponseWrapper                ( ResponseWrapper (..) )
+import qualified Haskbike.API.StationStatus                  as AST
+import           Haskbike.API.Utils                          ( StationStatusSimple (..), baseStatus,
+                                                               stationStatusFromSimple )
+import           Haskbike.CLI.Options                        ( Command (..), ReplayOptions (..), commandParser )
+import           Haskbike.CLI.Replay                         ( ReplaySummary (..), replayBatch, replayQueryLog )
 import           Haskbike.Database.BikeShare
 import           Haskbike.Database.EndpointQueried
-import           Haskbike.Database.Operations           ( insertStationInformation, queryRowCount )
-import           Haskbike.Database.Operations.QueryLogs ( insertQueryLog, queryReplayableQueryLogs )
+import           Haskbike.Database.Operations                ( insertStationInformation, queryRowCount,
+                                                               queryStationInformationByIds, queryStationStatusLatest )
+import           Haskbike.Database.Operations.QueryLogs      ( insertQueryLog, queryReplayableQueryLogs )
 import           Haskbike.Database.Tables.QueryLogs
+import qualified Haskbike.Database.Tables.StationInformation as DBInfo
+import qualified Haskbike.Database.Tables.StationStatus      as DBStatus
 import           Haskbike.Database.Test.Utils
-import           Haskbike.Effects.Database              ( withDbConnection )
+import           Haskbike.Effects.Database                   ( withDbConnection )
 
 import           Options.Applicative
 
@@ -44,6 +50,8 @@ tests = testGroup "Replay option parsing tests"
   , testCase "Replay dry run does not mark or insert" replayDryRunDoesNotMarkOrInsert
   , testCase "Replay batch pages past undecodable rows" replayBatchPagesAcrossCursor
   , testCase "Replay records a failing query and continues" replayRecordsFailingQueryAndContinues
+  , testCase "Replay inserts missing-altitude station information" replayInsertsMissingAltitudeInformation
+  , testCase "Replay inserts missing-charging station status using linked info" replayInsertsMissingChargingStatus
   ]
 
 -- | Parsing @replay --endpoint station-status --limit 5 --dry-run@ yields the expected 'ReplayOptions'.
@@ -230,3 +238,89 @@ replayRecordsFailingQueryAndContinues = withTempDbM Silent migrateDB $ do
       , _respVer         = "2.3"
       , _respData        = [stationStatusFromSimple baseStatus (StationStatusSimple 7001 lastReported 10 0 0 10 0 0 0 0)]
       }
+
+deleteStationKey :: String -> Value -> Value
+deleteStationKey key (Object top) =
+  case KeyMap.lookup "data" top of
+    Just (Object dat) ->
+      case KeyMap.lookup "stations" dat of
+        Just (Array stations) ->
+          let stations' = fmap deleteFromObject stations
+              dat'      = KeyMap.insert "stations" (Array stations') dat
+          in Object (KeyMap.insert "data" (Object dat') top)
+        _ -> Object top
+    _ -> Object top
+  where
+    deleteFromObject (Object o) = Object (KeyMap.delete (Key.fromString key) o)
+    deleteFromObject v          = v
+deleteStationKey _ v = v
+
+replayInsertsMissingAltitudeInformation :: IO ()
+replayInsertsMissingAltitudeInformation = withTempDbM Silent migrateDB $ do
+  let infoTime   = UTCTime (fromGregorian 2025 12 16) (timeOfDayToTime midday)
+      loggedTime = addUTCTime 60 infoTime
+      infoResponse = ResponseWrapper
+        { _respLastUpdated = infoTime
+        , _respTtl         = 30
+        , _respVer         = "2.3"
+        , _respData        = [manualStationInformation]
+        }
+      payload = deleteStationKey "altitude" (toJSON infoResponse)
+  void $ insertQueryLog (QueryFailure loggedTime StationInformationEP "decode" payload)
+
+  queryLog <- queryReplayableQueryLogs Nothing Nothing Nothing Nothing Nothing >>= expectSingle
+  summary  <- replayQueryLog False queryLog
+  liftIO $ do
+    assertEqual "Replayed the missing-altitude query" 1 (rsReplayed summary)
+    assertEqual "Inserted one station information row" 1 (rsRows summary)
+
+  infoRows <- queryStationInformationByIds [7001]
+  liftIO $ case infoRows of
+    [row] -> assertEqual "Omitted altitude stored as Nothing" Nothing (DBInfo._infoAltitude row)
+    other -> assertFailure ("Expected 1 info row, got " ++ show (length other))
+
+  stillPending <- queryReplayableQueryLogs Nothing Nothing Nothing Nothing Nothing
+  liftIO $ assertEqual "Missing-altitude query log marked replayed" 0 (length stillPending)
+
+replayInsertsMissingChargingStatus :: IO ()
+replayInsertsMissingChargingStatus = withTempDbM Silent migrateDB $ do
+  let infoTime        = UTCTime (fromGregorian 2025 12 16) (timeOfDayToTime midday)
+      statusTime      = addUTCTime 3600 infoTime
+      loggedInfoTime  = addUTCTime 60 infoTime
+      loggedStatusTime = addUTCTime 3660 infoTime
+      infoResponse = ResponseWrapper
+        { _respLastUpdated = infoTime
+        , _respTtl         = 30
+        , _respVer         = "2.3"
+        , _respData        = [manualStationInformation]
+        }
+      status = stationStatusFromSimple baseStatus
+                 (StationStatusSimple 7001 statusTime 10 0 0 10 0 0 0 0)
+      statusResponse = ResponseWrapper
+        { _respLastUpdated = statusTime
+        , _respTtl         = 30
+        , _respVer         = "2.3"
+        , _respData        = [status]
+        }
+      infoPayload   = deleteStationKey "altitude" (toJSON infoResponse)
+      statusPayload = deleteStationKey "is_charging_station" (toJSON statusResponse)
+  void $ insertQueryLog (QueryFailure loggedInfoTime StationInformationEP "decode" infoPayload)
+  void $ insertQueryLog (QueryFailure loggedStatusTime StationStatusEP "decode" statusPayload)
+
+  pending <- queryReplayableQueryLogs Nothing Nothing Nothing Nothing Nothing
+  summary <- foldM (\acc queryLog -> (acc <>) <$> replayQueryLog False queryLog) mempty pending
+  liftIO $ do
+    assertEqual "Replayed info and status queries" 2 (rsReplayed summary)
+    assertEqual "Inserted one info row and one status row" 2 (rsRows summary)
+
+  mStatus <- queryStationStatusLatest 7001
+  liftIO $ case mStatus of
+    Nothing -> assertFailure "Expected replayed status row"
+    Just row -> do
+      assertEqual "Charging fallback equals linked info value" True
+        (DBStatus._statusIsChargingStation (DBStatus._statusCommon row))
+      assertEqual "fromBeamStationStatusToJSON exposes Just True"
+        (Just True) (AST._statusIsChargingStation (DBStatus.fromBeamStationStatusToJSON row))
+
+  stillPending <- queryReplayableQueryLogs Nothing Nothing Nothing Nothing Nothing
+  liftIO $ assertEqual "Info and status query logs marked replayed" 0 (length stillPending)

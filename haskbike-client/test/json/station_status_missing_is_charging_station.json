@@ -1,0 +1,112 @@
+{
+  "last_updated": 1765862339,
+  "ttl": 10,
+  "version": "2.3",
+  "data": {
+    "stations": [
+      {
+        "station_id": "7501",
+        "num_bikes_available": 1,
+        "num_bikes_disabled": 0,
+        "num_docks_available": 10,
+        "num_docks_disabled": 0,
+        "last_reported": 1765862330,
+        "status": "IN_SERVICE",
+        "is_installed": true,
+        "is_renting": true,
+        "is_returning": true,
+        "traffic": null,
+        "vehicle_docks_available": [
+          {
+            "vehicle_type_ids": ["ICONIC", "BOOST", "EFIT", "EFIT G5"],
+            "count": 10
+          }
+        ],
+        "vehicle_types_available": [
+          {
+            "vehicle_type_id": "ICONIC",
+            "count": 1
+          }
+        ]
+      },
+      {
+        "station_id": "7502",
+        "num_bikes_available": 1,
+        "num_bikes_disabled": 0,
+        "num_docks_available": 10,
+        "num_docks_disabled": 0,
+        "last_reported": 1765862330,
+        "is_charging_station": null,
+        "status": "IN_SERVICE",
+        "is_installed": true,
+        "is_renting": true,
+        "is_returning": true,
+        "traffic": null,
+        "vehicle_docks_available": [
+          {
+            "vehicle_type_ids": ["ICONIC", "BOOST", "EFIT", "EFIT G5"],
+            "count": 10
+          }
+        ],
+        "vehicle_types_available": [
+          {
+            "vehicle_type_id": "ICONIC",
+            "count": 1
+          }
+        ]
+      },
+      {
+        "station_id": "7503",
+        "num_bikes_available": 1,
+        "num_bikes_disabled": 0,
+        "num_docks_available": 10,
+        "num_docks_disabled": 0,
+        "last_reported": 1765862330,
+        "is_charging_station": true,
+        "status": "IN_SERVICE",
+        "is_installed": true,
+        "is_renting": true,
+        "is_returning": true,
+        "traffic": null,
+        "vehicle_docks_available": [
+          {
+            "vehicle_type_ids": ["ICONIC", "BOOST", "EFIT", "EFIT G5"],
+            "count": 10
+          }
+        ],
+        "vehicle_types_available": [
+          {
+            "vehicle_type_id": "ICONIC",
+            "count": 1
+          }
+        ]
+      },
+      {
+        "station_id": "7504",
+        "num_bikes_available": 1,
+        "num_bikes_disabled": 0,
+        "num_docks_available": 10,
+        "num_docks_disabled": 0,
+        "last_reported": 1765862330,
+        "is_charging_station": false,
+        "status": "IN_SERVICE",
+        "is_installed": true,
+        "is_renting": true,
+        "is_returning": true,
+        "traffic": null,
+        "vehicle_docks_available": [
+          {
+            "vehicle_type_ids": ["ICONIC", "BOOST", "EFIT", "EFIT G5"],
+            "count": 10
+          }
+        ],
+        "vehicle_types_available": [
+          {
+            "vehicle_type_id": "ICONIC",
+            "count": 1
+          }
+        ]
+      }
+    ]
+  }
+}

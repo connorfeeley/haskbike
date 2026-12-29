@@ -185,25 +185,22 @@ insertStationInformationHistoric :: Database :> es
 insertStationInformationHistoric =
   withPostgresTransaction . insertStationInformationHistoricPg
 
-{- | Resolve, for each @(station_id, as_of)@ pair, the @reported@ timestamp of the latest
-@station_information@ row for that station with @reported <= as_of@.
-
-Uses PostgreSQL's @CROSS JOIN LATERAL@ against @station_information_station_id_reported_id_desc_idx@
-so only the matching keys are fetched instead of loading the entire @station_information@ history
+{- | Uses PostgreSQL's @CROSS JOIN LATERAL@ against @station_information_station_id_reported_id_desc_idx@
+so only the matching rows are fetched instead of loading the entire @station_information@ history
 into memory.
 -}
-lookupAsOfStationInfoKeysPg :: [(Int32, UTCTime)]
-                            -> Pg (Map.Map (Int32, UTCTime) UTCTime)
-lookupAsOfStationInfoKeysPg [] = pure Map.empty
-lookupAsOfStationInfoKeysPg pairs = do
+lookupAsOfStationInfoLinksPg :: [(Int32, UTCTime)]
+                             -> Pg (Map.Map (Int32, UTCTime) StationInfoLink)
+lookupAsOfStationInfoLinksPg [] = pure Map.empty
+lookupAsOfStationInfoLinksPg pairs = do
   let uniquePairs             = Map.keys (Map.fromList (map (, ()) pairs))
       (stationIds, asOfTimes) = unzip uniquePairs
-  rows :: [(Int32, UTCTime, UTCTime)] <- liftIOWithHandle $ \conn ->
+  rows :: [(Int32, UTCTime, UTCTime, Bool)] <- liftIOWithHandle $ \conn ->
     PG.query conn
-      "SELECT v.station_id, v.as_of, s.reported \
+      "SELECT v.station_id, v.as_of, s.reported, s.is_charging_station \
       \FROM unnest(?::int4[], ?::timestamptz[]) AS v(station_id, as_of) \
       \CROSS JOIN LATERAL ( \
-      \  SELECT si.reported \
+      \  SELECT si.reported, si.is_charging_station \
       \  FROM station_information si \
       \  WHERE si.station_id = v.station_id \
       \    AND si.reported <= v.as_of \
@@ -211,7 +208,10 @@ lookupAsOfStationInfoKeysPg pairs = do
       \  LIMIT 1 \
       \) s"
       (PG.PGArray stationIds, PG.PGArray asOfTimes)
-  pure $ Map.fromList [ ((sid, asOf), rep) | (sid, asOf, rep) <- rows ]
+  pure $ Map.fromList
+    [ ((sid, asOf), StationInfoLink (StationInformationId sid rep) charging)
+    | (sid, asOf, rep, charging) <- rows
+    ]
 
 -- | Fetch @station_information@ rows for an exact set of @(station_id, reported)@ primary keys.
 fetchStationInfoByKeysPg :: [(Int32, UTCTime)]
@@ -262,13 +262,17 @@ insertStationInformationHistoricPg stations = do
     then pure []
     else do
       let olderKeys = map (\(reported, apiInfo) -> (fromIntegral (AT.infoStationId apiInfo), reported)) older
-      priorReportedMap <- lookupAsOfStationInfoKeysPg olderKeys
-      priorInfoMap     <- fetchStationInfoByKeysPg [ (sid, priorRep) | ((sid, _), priorRep) <- Map.toList priorReportedMap ]
+      priorLinkMap <- lookupAsOfStationInfoLinksPg olderKeys
+      priorInfoMap <- fetchStationInfoByKeysPg
+                        [ (sid, rep) | StationInfoLink (StationInformationId sid rep) _ <- Map.elems priorLinkMap ]
       let shouldInsertOlder item@(reported, apiInfo) =
             let sid = fromIntegral (AT.infoStationId apiInfo)
-            in case Map.lookup (sid, reported) priorReportedMap >>= \priorRep -> Map.lookup (sid, priorRep) priorInfoMap of
-                 Nothing       -> True
-                 Just priorRow -> _infoReported priorRow /= reported && not (stationInfoMostlyEq item priorRow)
+            in case Map.lookup (sid, reported) priorLinkMap of
+                 Nothing -> True
+                 Just (StationInfoLink (StationInformationId priorSid priorRep) _) ->
+                   case Map.lookup (priorSid, priorRep) priorInfoMap of
+                     Nothing       -> True
+                     Just priorRow -> _infoReported priorRow /= reported && not (stationInfoMostlyEq item priorRow)
           olderToInsert = filter shouldInsertOlder older
       if null olderToInsert
       then pure []
@@ -321,25 +325,26 @@ insertStationStatusPg :: [AT.StationStatus] -- ^ List of 'AT.StationStatus' from
                       -> Pg [StationStatus]
 insertStationStatusPg [] = pure []
 insertStationStatusPg apiStatus = do
-  -- Fetch only (station_id, reported) for active station_information rows instead of all 21 columns.
   let stationIds :: [Int32] = map (fromIntegral . AT._statusStationId) apiStatus
-  activeKeys :: [(Int32, UTCTime)] <- runSelectReturningList $ select $ do
+  activeRows :: [(Int32, UTCTime, Bool)] <- runSelectReturningList $ select $ do
     inf <- all_ (bikeshareDb ^. bikeshareStationInformation)
     guard_ (_infoActive inf ==. val_ True &&. _infoStationId inf `in_` map val_ stationIds)
-    pure (_infoStationId inf, _infoReported inf)
+    pure (_infoStationId inf, _infoReported inf, _infoIsChargingStation inf)
 
-  let infoMap :: IntMap.IntMap (Int32, UTCTime) =
-        IntMap.fromList [ (fromIntegral sid, (sid, rep)) | (sid, rep) <- activeKeys ]
-  let statusWithInfo :: [((Int32, UTCTime), AT.StationStatus)] = mapMaybe (lookupInfoId infoMap) apiStatus
+  let infoMap :: IntMap.IntMap StationInfoLink =
+        IntMap.fromList
+          [ (fromIntegral sid, StationInfoLink (StationInformationId sid rep) charging)
+          | (sid, rep, charging) <- activeRows
+          ]
+  let statusWithInfo :: [(StationInfoLink, AT.StationStatus)] = mapMaybe (lookupInfoLink infoMap) apiStatus
 
-  if null statusWithInfo
+  if not (any (isJust . AT._statusLastReported . snd) statusWithInfo)
   then pure []
   else do
     status <- runInsertReturningList $
               insertOnConflict (bikeshareDb ^. bikeshareStationStatus)
-              (insertExpressions
-               (mapMaybe (\((sid, rep), sta) -> fromJSONToBeamStationStatus (StationInformationId sid rep) sta) statusWithInfo)
-              ) (conflictingFields primaryKey) onConflictDoNothing
+              (insertExpressions (mapMaybe (uncurry fromJSONToBeamStationStatus) statusWithInfo))
+              (conflictingFields primaryKey) onConflictDoNothing
 
     let latestPerStation = dedupLatestStatusByStation status
     if null latestPerStation
@@ -360,10 +365,10 @@ insertStationStatusPg apiStatus = do
            ((_unInformationReported . _unStatusStationId . _stnLookup) current <-. (_unInformationReported . _unStatusStationId . _stnLookup) excluded)
            <> ((_unStatusLastReported . _stnLookup) current <-. (_unStatusLastReported . _stnLookup) excluded))
         (\current excluded -> current_ ((_unStatusLastReported . _stnLookup) current) <. (_unStatusLastReported . _stnLookup) excluded)
-    lookupInfoId infoMap status =
+    lookupInfoLink infoMap status =
       case IntMap.lookup (AT._statusStationId status) infoMap of
-        Nothing  -> Nothing
-        Just iId -> Just (iId, status)
+        Nothing   -> Nothing
+        Just link -> Just (link, status)
 
 -- | Deduplicate 'StationStatus' rows by station ID in @O(N log N)@, keeping the row with the latest @last_reported@.
 dedupLatestStatusByStation :: [StationStatus] -> [StationStatus]
@@ -399,19 +404,18 @@ insertStationStatusAsOfPg :: [AT.StationStatus] -- ^ List of 'AT.StationStatus' 
                           -> Pg [StationStatus]
 insertStationStatusAsOfPg apiStatus = do
     let statusPairs = mapMaybe (\sta -> (fromIntegral (AT._statusStationId sta),) <$> AT._statusLastReported sta) apiStatus
-    asOfReportedMap <- lookupAsOfStationInfoKeysPg statusPairs
+    asOfLinkMap <- lookupAsOfStationInfoLinksPg statusPairs
 
-    let statusWithInfoId :: [(PrimaryKey StationInformationT Identity, AT.StationStatus)] =
-          mapMaybe (asOfInfoIdFor asOfReportedMap) apiStatus
+    let statusWithLink :: [(StationInfoLink, AT.StationStatus)] =
+          mapMaybe (asOfInfoLinkFor asOfLinkMap) apiStatus
 
-    if null statusWithInfoId
+    if not (any (isJust . AT._statusLastReported . snd) statusWithLink)
     then pure []
     else do
       status <- runInsertReturningList $
                 insertOnConflict (bikeshareDb ^. bikeshareStationStatus)
-                (insertExpressions
-                 (mapMaybe (uncurry fromJSONToBeamStationStatus) statusWithInfoId)
-                ) (conflictingFields primaryKey) onConflictDoNothing
+                (insertExpressions (mapMaybe (uncurry fromJSONToBeamStationStatus) statusWithLink))
+                (conflictingFields primaryKey) onConflictDoNothing
 
       let latestPerStation = dedupLatestStatusByStation status
       if null latestPerStation
@@ -432,14 +436,11 @@ insertStationStatusAsOfPg apiStatus = do
               (\current excluded -> current_ ((_unStatusLastReported . _stnLookup) current) <. (_unStatusLastReported . _stnLookup) excluded))
         pure status
   where
-    -- Pick the station_information key that was current as of a status's last_reported: the
-    -- latest-reported row that is not later than the status itself. Drops statuses that have no
-    -- last_reported, or no station_information row on record at or before that time.
-    asOfInfoIdFor asOfReportedMap status = do
+    asOfInfoLinkFor asOfLinkMap status = do
       lastReported <- AT._statusLastReported status
       let sid = fromIntegral (AT._statusStationId status)
-      reported <- Map.lookup (sid, lastReported) asOfReportedMap
-      pure (StationInformationId sid reported, status)
+      link <- Map.lookup (sid, lastReported) asOfLinkMap
+      pure (link, status)
 
 
 {- |

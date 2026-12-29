@@ -7,8 +7,10 @@
 -- | Mixin definition for common fields between 'StationStatus' and 'StationStatusDelta' tables.
 
 module Haskbike.Database.Schema.V001.StationStatusCommon
-     ( StationStatusCommon
+     ( StationInfoLink (..)
+     , StationStatusCommon
      , StationStatusCommonMixin (..)
+     , resolveStatusIsChargingStation
      , stationStatusCommonFields
      , statusCommonInfoId
      , statusCommonIsChargingStation
@@ -23,6 +25,7 @@ module Haskbike.Database.Schema.V001.StationStatusCommon
 import           Control.Lens
 
 import           Data.Int
+import           Data.Maybe                                       ( fromMaybe )
 import           Data.String                                      ( IsString (fromString) )
 import           Data.Time
 
@@ -30,6 +33,21 @@ import           Database.Beam
 
 import           Haskbike.Database.Schema.V001.StationInformation
 
+
+-- | The slice of a @station_information@ row a status insert needs: the row's primary key
+-- (which becomes the status's @info_station_id@/@info_reported@ foreign key) and that same
+-- row's @is_charging_station@, used when the status payload omits it. Both fields must come
+-- from the same row.
+data StationInfoLink where
+  StationInfoLink :: { _linkInfoId         :: !StationInformationId
+                     , _linkInfoIsCharging :: !Bool
+                     } -> StationInfoLink
+  deriving (Show, Eq)
+
+-- | Resolve a status's charging flag: the payload's value wins, falling back to the linked
+-- @station_information@ row when the payload omitted it.
+resolveStatusIsChargingStation :: StationInfoLink -> Maybe Bool -> Bool
+resolveStatusIsChargingStation link = fromMaybe (_linkInfoIsCharging link)
 
 -- | Common fields between 'StationStatus' and 'StationStatusDelta' tables.
 data StationStatusCommonMixin f where

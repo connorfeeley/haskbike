@@ -1,0 +1,28 @@
+{
+  "last_updated": 1765862339,
+  "ttl": 10,
+  "version": "2.3",
+  "data": {
+    "stations": [
+      {
+        "station_id": "7001",
+        "name": "Invalid Altitude Station",
+        "physical_configuration": "REGULAR",
+        "lat": 43.639832,
+        "lon": -79.395954,
+        "altitude": "not-a-number",
+        "address": "Nowhere",
+        "capacity": 35,
+        "is_charging_station": false,
+        "rental_methods": ["KEY"],
+        "is_virtual_station": false,
+        "groups": [],
+        "obcn": "647-000-0000",
+        "nearby_distance": 500.0,
+        "_bluetooth_id": "",
+        "_ride_code_support": true,
+        "rental_uris": {}
+      }
+    ]
+  }
+}

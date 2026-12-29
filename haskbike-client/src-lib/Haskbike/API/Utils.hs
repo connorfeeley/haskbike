@@ -77,7 +77,7 @@ baseStatus :: StationStatus
 baseStatus =
   StationStatus { _statusStationId             = 7001
                 , _statusLastReported          = Just (UTCTime (fromGregorian 2023 01 01) (timeOfDayToTime midnight))
-                , _statusIsChargingStation     = True
+                , _statusIsChargingStation     = Just True
                 -- Number of bikes available/disabled.
                 , _statusNumBikesAvailable     = 0
                 , _statusNumBikesDisabled      = 0
