@@ -302,7 +302,16 @@
   * Replace the raw SQL as-of station information lookup with a Beam `values_` and `lateral_` query.
   * Add `Haskbike.Database.Schema.V008` with the `station_occupancy_buckets` table in the Beam schema bundle.
   * Remove `OccupancyCacheDb` and `occupancyCacheDb`; occupancy cache queries now use `BikeshareDb`.
+  * Return chronological change points for system information with window-function `LAG`/`LEAD` deduplication ordered by `(reported, id)` instead of global `DISTINCT ON`.
+* Server
+  * Add the Astro count to the station list and look up vehicle counts by `vehicle_type_id`.
+  * Derive station list headers and row values from one ordered spec tree with explicit column widths and tighter cell padding.
 * Tests
   * Add a multi-station as-of status lookup test and a V008 upgrade table check.
+  * Add a `node:test` suite for station list vehicle mapping, reordered and missing vehicle entries, and the render hook.
+  * Add regression tests for chronological system information change points when count tuples recur.
 * Packaging
   * Advance the major version for the removed `OccupancyCacheDb` exports and the changed `BikeshareDb` constructor.
+* Nix
+  * Use the default GHC package set and bump the Beam fork pin to relax cabal bounds for GHC 9.12.
+  * Replace `substituteAll` with `replaceVars` in the package overrides.
