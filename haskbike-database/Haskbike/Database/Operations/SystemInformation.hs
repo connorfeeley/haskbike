@@ -15,12 +15,8 @@ import           Haskbike.Database.Tables.SystemInformation
 import           Haskbike.Effects.Database                  ( Database, withPostgres )
 
 
--- | When both bounds are supplied, runs the time-bounded variant
--- ('queryLatestSystemInfoBetweenE'), which scans only the requested range
--- before deduping unique count tuples; this avoids a full-table scan and
--- a cross-history dedup. When either bound is 'Nothing', falls back to
--- the original all-time query (used by the visualization page, which
--- doesn't pass bounds in its data URL).
+-- | Returns chronological system info change points over the given bounds,
+-- or over all rows when either bound is 'Nothing'.
 queryLatestSystemInfo :: Database :> es
                       => Maybe UTCTime -> Maybe UTCTime -> Eff es [SystemInformationCount]
 queryLatestSystemInfo (Just startT) (Just endT) =

@@ -708,36 +708,59 @@ queryLatestStatuses = do
           )
   pure (info, status)
 
--- | Get the latest status records for each station.
+-- Keep the final unchanged row so server step-after marks hold the value to the window end.
+systemInfoChangePointsE :: Maybe (UTCTime, UTCTime)
+                        -> With Postgres BikeshareDb
+                           (Q Postgres BikeshareDb s (SystemInformationCountT (QGenExpr QValueContext Postgres s)))
+systemInfoChangePointsE bounds = do
+  base <- selecting $
+    maybe id
+      (\(startT, endT) ->
+         filter_ (\cnt -> between_ (_sysInfKeyReported (_sysInfCntKey cnt))
+                                 (val_ startT) (val_ endT)))
+      bounds
+      (all_ (bikeshareDb ^. bikeshareSystemInformationCount))
+
+  windowed <- selecting $
+    withWindow_
+      (\r -> frame_ (noPartition_ @Int32)
+                    (orderPartitionBy_ ( asc_ (_sysInfKeyReported (_sysInfCntKey r))
+                                       , asc_ (_sysInfKeyId (_sysInfCntKey r))
+                                       ))
+                    noBounds_)
+      (\r w ->
+        ( r
+        , lag1_  (as_ @(Maybe UTCTime) (just_ (_sysInfKeyReported (_sysInfCntKey r)))) `over_` w
+        , lead1_ (as_ @(Maybe UTCTime) (just_ (_sysInfKeyReported (_sysInfCntKey r)))) `over_` w
+        , ( lagWithDefault_ (_sysInfCntStationCount r)    (val_ (1 :: Int32)) (_sysInfCntStationCount r)    `over_` w
+          , lagWithDefault_ (_sysInfCntMechanicalCount r) (val_ (1 :: Int32)) (_sysInfCntMechanicalCount r) `over_` w
+          , lagWithDefault_ (_sysInfCntEbikeCount r)      (val_ (1 :: Int32)) (_sysInfCntEbikeCount r)      `over_` w
+          )
+        ))
+      (reuse base)
+
+  pure $
+    orderBy_ (\r -> ( asc_ (_sysInfKeyReported (_sysInfCntKey r))
+                    , asc_ (_sysInfKeyId (_sysInfCntKey r))
+                    )) $ do
+      (r, prevTs, nextTs, (prevSt, prevMe, prevEb)) <- reuse windowed
+      guard_ (   isNothing_ prevTs
+             ||. isNothing_ nextTs
+             ||. _sysInfCntStationCount r    /=. prevSt
+             ||. _sysInfCntMechanicalCount r /=. prevMe
+             ||. _sysInfCntEbikeCount r      /=. prevEb)
+      pure r
+
 queryLatestSystemInfoE :: be ~ Postgres
                        => With be BikeshareDb
                        (Q be BikeshareDb s (SystemInformationCountT (QGenExpr QValueContext Postgres s)))
-queryLatestSystemInfoE = do
-  sysInfoCte <- selecting $
-    Pg.pgNubBy_ (\cnt -> (_sysInfCntStationCount cnt, _sysInfCntMechanicalCount cnt, _sysInfCntEbikeCount cnt)) $
-    orderBy_ (asc_ . (_sysInfKeyReported . _sysInfCntKey))
-    (all_ (bikeshareDb ^. bikeshareSystemInformationCount))
+queryLatestSystemInfoE = systemInfoChangePointsE Nothing
 
-  pure $ reuse sysInfoCte
-
--- | Time-bounded variant of 'queryLatestSystemInfoE'. Filters
--- @system_information_count@ to rows whose @reported@ falls in
--- @[start, end]@ before deduping unique count tuples. The bound predicate
--- is sargable on @reported@ so it benefits from a btree index on that
--- column (see @extraSystemInformationCountIndexMigrations@).
 queryLatestSystemInfoBetweenE :: be ~ Postgres
                               => UTCTime -> UTCTime
                               -> With be BikeshareDb
                               (Q be BikeshareDb s (SystemInformationCountT (QGenExpr QValueContext Postgres s)))
-queryLatestSystemInfoBetweenE startT endT = do
-  sysInfoCte <- selecting $
-    Pg.pgNubBy_ (\cnt -> (_sysInfCntStationCount cnt, _sysInfCntMechanicalCount cnt, _sysInfCntEbikeCount cnt)) $
-    orderBy_ (asc_ . (_sysInfKeyReported . _sysInfCntKey)) $
-    filter_ (\cnt -> between_ (_sysInfKeyReported (_sysInfCntKey cnt))
-                              (val_ startT) (val_ endT)) $
-    all_ (bikeshareDb ^. bikeshareSystemInformationCount)
-
-  pure $ reuse sysInfoCte
+queryLatestSystemInfoBetweenE startT endT = systemInfoChangePointsE (Just (startT, endT))
 
 -- | Get the latest query logs for each endpoint.
 queryLatestQueryLogs :: Database :> es => Eff es [QueryLog]
